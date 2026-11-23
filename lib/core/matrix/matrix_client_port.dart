@@ -143,12 +143,14 @@ final class MatrixRecoveryState {
     required this.crossSigningEnabled,
     required this.connected,
     this.secretStorageConfigured = false,
+    this.deviceCrossSigned = false,
   });
 
   final bool keyBackupEnabled;
   final bool crossSigningEnabled;
   final bool connected;
   final bool secretStorageConfigured;
+  final bool deviceCrossSigned;
 
   bool get initialized => keyBackupEnabled && crossSigningEnabled;
   bool get unconfigured =>
@@ -477,6 +479,7 @@ final class MatrixDevice {
     required this.name,
     required this.isCurrent,
     required this.verified,
+    this.crossSigned = false,
     this.lastSeen,
   });
 
@@ -484,6 +487,9 @@ final class MatrixDevice {
   final String name;
   final bool isCurrent;
   final bool verified;
+
+  /// Signed by this account's cross-signing identity, not merely trusted here.
+  final bool crossSigned;
   final DateTime? lastSeen;
 }
 

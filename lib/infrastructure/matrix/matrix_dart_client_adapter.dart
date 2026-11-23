@@ -458,11 +458,13 @@ final class MatrixDartClientAdapter
   @override
   Future<MatrixRecoveryState> getRecoveryState() async {
     final state = await _client.getCryptoIdentityState();
+    await _refreshOwnDeviceKeys();
     return MatrixRecoveryState(
       keyBackupEnabled: state.keyBackupEnabled,
       crossSigningEnabled: state.crossSigningEnabled,
       connected: state.connected,
       secretStorageConfigured: _client.encryption?.ssss.defaultKeyId != null,
+      deviceCrossSigned: _ownDeviceCrossSigned,
     );
   }
 
@@ -488,8 +490,41 @@ final class MatrixDartClientAdapter
 
   @override
   Future<void> restoreRecovery(String passphraseOrRecoveryKey) async {
-    await _client.restoreCryptoIdentity(passphraseOrRecoveryKey);
+    final state = await _client.getCryptoIdentityState();
+    if (state.connected && state.initialized) {
+      // Cached secrets do not prove that our device signature was uploaded.
+      // The SDK restore helper rejects connected identities, so explicitly
+      // authenticate with the existing recovery secret and retry self-signing.
+      await _client.encryption!.crossSigning.selfSign(
+        keyOrPassphrase: passphraseOrRecoveryKey,
+      );
+    } else {
+      await _client.restoreCryptoIdentity(passphraseOrRecoveryKey);
+    }
+    await _refreshOwnDeviceKeys();
+    if (!_ownDeviceCrossSigned) {
+      throw StateError(
+        'Recovery keys were restored, but this session’s verification could not '
+        'be confirmed. Retry Restore encryption keys before using it to verify '
+        'another app.',
+      );
+    }
     await _requestMissingKeysForOpenTimelines();
+  }
+
+  bool get _ownDeviceCrossSigned =>
+      _client.userDeviceKeys[_client.userID]?.deviceKeys[_client.deviceID]
+          ?.hasValidSignatureChain(
+            verifiedOnly: false,
+            verifiedByTheirMasterKey: true,
+          ) ??
+      false;
+
+  Future<void> _refreshOwnDeviceKeys() async {
+    final userId = _client.userID;
+    if (userId != null) {
+      await _client.updateUserDeviceKeys(additionalUsers: {userId});
+    }
   }
 
   @override
@@ -549,6 +584,7 @@ final class MatrixDartClientAdapter
   @override
   Future<List<MatrixDevice>> getDevices() async {
     final devices = await _client.getDevices() ?? const <matrix.Device>[];
+    await _refreshOwnDeviceKeys();
     final deviceKeys = _client.userDeviceKeys[_client.userID]?.deviceKeys;
     return devices
         .map(
@@ -559,6 +595,12 @@ final class MatrixDartClientAdapter
                 : device.deviceId,
             isCurrent: device.deviceId == _client.deviceID,
             verified: deviceKeys?[device.deviceId]?.verified ?? false,
+            crossSigned:
+                deviceKeys?[device.deviceId]?.hasValidSignatureChain(
+                  verifiedOnly: false,
+                  verifiedByTheirMasterKey: true,
+                ) ??
+                false,
             lastSeen: device.lastSeenTs == null
                 ? null
                 : DateTime.fromMillisecondsSinceEpoch(device.lastSeenTs!),

@@ -182,7 +182,7 @@ class SettingsPage extends StatelessWidget {
                         for (final device in devices)
                           ListTile(
                             leading: Icon(
-                              device.verified
+                              device.crossSigned
                                   ? Icons.verified_user_outlined
                                   : Icons.gpp_maybe_outlined,
                             ),
@@ -190,8 +190,10 @@ class SettingsPage extends StatelessWidget {
                               '${device.name}${device.isCurrent ? ' · This device' : ''}',
                             ),
                             subtitle: Text(
-                              device.verified
-                                  ? 'Verified · ${device.id}'
+                              device.crossSigned
+                                  ? 'Cross-signed · ${device.id}'
+                                  : device.verified
+                                  ? 'Trusted locally only · ${device.id}'
                                   : device.isCurrent
                                   ? 'Not verified · Ask a trusted Matrix session to verify this device'
                                   : 'Not verified · ${device.id}',
@@ -209,7 +211,7 @@ class SettingsPage extends StatelessWidget {
                                       }
                                     },
                                     itemBuilder: (context) => [
-                                      if (!device.verified)
+                                      if (!device.crossSigned)
                                         const PopupMenuItem(
                                           value: 'verify',
                                           child: ListTile(
@@ -1284,7 +1286,10 @@ class _EncryptionRecoveryCardState extends State<_EncryptionRecoveryCard> {
         final state = snapshot.data;
         final loading = snapshot.connectionState != ConnectionState.done;
         final unconfigured = state?.unconfigured == true;
-        final ready = state?.initialized == true && state?.connected == true;
+        final ready =
+            state?.initialized == true &&
+            state?.connected == true &&
+            state?.deviceCrossSigned == true;
         final restore = state?.initialized == true && !ready;
         final subtitle = loading
             ? 'Checking encryption recovery…'
@@ -1295,7 +1300,9 @@ class _EncryptionRecoveryCardState extends State<_EncryptionRecoveryCard> {
             : ready
             ? 'Ready on this device. Keep your recovery key or passphrase somewhere safe.'
             : restore
-            ? 'Restore with your recovery key or passphrase to read backed-up messages.'
+            ? 'Restore with your existing recovery key or passphrase to read '
+                  'backed-up messages and approve new sessions in apps such as '
+                  'Element. Local trust alone is not enough.'
             : 'Recovery is only partly configured. Existing keys must be preserved.';
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

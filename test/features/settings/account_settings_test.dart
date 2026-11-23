@@ -120,6 +120,34 @@ void main() {
     expect(find.text('Encryption recovery'), findsOneWidget);
   });
 
+  testWidgets('cached keys without a device signature still offer repair', (
+    tester,
+  ) async {
+    client.recoveryState = const MatrixRecoveryState(
+      keyBackupEnabled: true,
+      crossSigningEnabled: true,
+      connected: true,
+      deviceCrossSigned: false,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SettingsPage(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Restore encryption keys'));
+    expect(find.textContaining('approve new sessions'), findsOneWidget);
+    await tester.tap(find.text('Restore encryption keys'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'existing key');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('secret-dialog-action')));
+    await tester.pumpAndSettle();
+    expect(client.restoredSecret, 'existing key');
+    expect(client.replacedPassphrase, isNull);
+    expect(find.text('Encryption recovery'), findsOneWidget);
+  });
+
   testWidgets('lost key can be replaced from local message keys', (
     tester,
   ) async {
@@ -726,6 +754,7 @@ final class _AccountClient
       keyBackupEnabled: true,
       crossSigningEnabled: true,
       connected: true,
+      deviceCrossSigned: true,
     );
     return 'new recovery key';
   }
@@ -738,6 +767,7 @@ final class _AccountClient
       keyBackupEnabled: true,
       crossSigningEnabled: true,
       connected: true,
+      deviceCrossSigned: true,
     );
     return 'example recovery key';
   }
@@ -749,6 +779,7 @@ final class _AccountClient
       keyBackupEnabled: true,
       crossSigningEnabled: true,
       connected: true,
+      deviceCrossSigned: true,
     );
   }
 

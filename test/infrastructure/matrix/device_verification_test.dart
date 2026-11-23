@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:matrix/encryption.dart' as crypto;
+import 'package:matrix/encryption/cross_signing.dart' as signing;
 import 'package:matrix/matrix.dart' as matrix;
 import 'package:trace/app/matrix_session_controller.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
@@ -78,6 +79,35 @@ void main() {
     await controller.dismissVerification();
     expect(controller.activeVerification, isNull);
   });
+
+  test(
+    'device list distinguishes local trust from account signatures',
+    () async {
+      final devices = await adapter.getDevices();
+      expect(devices.single.verified, isTrue);
+      expect(devices.single.crossSigned, isFalse);
+      client.device.crossSigned = true;
+      expect((await adapter.getDevices()).single.crossSigned, isTrue);
+    },
+  );
+
+  test(
+    'cached identity can restore its missing signature without a reset',
+    () async {
+      final identityClient = _IdentityClient();
+      final identityAdapter = MatrixDartClientAdapter(identityClient);
+      addTearDown(identityAdapter.close);
+      final before = await identityAdapter.getRecoveryState();
+      expect(before.connected, isTrue);
+      expect(before.deviceCrossSigned, isFalse);
+      await identityAdapter.restoreRecovery('existing recovery secret');
+      expect(identityClient.signing.usedSecret, 'existing recovery secret');
+      expect(
+        (await identityAdapter.getRecoveryState()).deviceCrossSigned,
+        isTrue,
+      );
+    },
+  );
 }
 
 // Use the real SDK verification state machine and adapter. Only persistence,
@@ -89,7 +119,7 @@ class _Client extends matrix.Client {
       database: _Database(),
     ).verificationMethods;
     final keys = matrix.DeviceKeysList(userID, this);
-    keys.deviceKeys['WEB'] = _Device(this);
+    keys.deviceKeys['WEB'] = device;
     userDeviceKeys[userID] = keys;
   }
 
@@ -98,11 +128,20 @@ class _Client extends matrix.Client {
   @override
   String get deviceID => 'TRACE';
   @override
-  late final crypto.Encryption encryption = encryptionFor(this);
-  static crypto.Encryption encryptionFor(matrix.Client client) =>
-      crypto.Encryption(client: client);
+  crypto.Encryption get encryption => _crypto;
+  late final _crypto = createEncryption();
+  crypto.Encryption createEncryption() => crypto.Encryption(client: this);
 
   final sent = <({String type, Map<String, dynamic> content})>[];
+  late final device = _Device(this);
+
+  @override
+  Future<List<matrix.Device>> getDevices() async => [
+    matrix.Device(deviceId: 'WEB'),
+  ];
+
+  @override
+  Future<void> updateUserDeviceKeys({Set<String>? additionalUsers}) async {}
 
   Future<void> receiveRequest(List<String> methods) =>
       encryption.keyVerificationManager.handleToDeviceEvent(
@@ -163,6 +202,72 @@ class _Device extends matrix.DeviceKeys {
 
   @override
   bool get isValid => true;
+  @override
+  bool get verified => true;
+  bool crossSigned = false;
+  @override
+  bool hasValidSignatureChain({
+    bool verifiedOnly = true,
+    Set<String>? visited,
+    Set<String>? onlyValidateUserIds,
+    bool verifiedByTheirMasterKey = false,
+  }) => verifiedOnly || (verifiedByTheirMasterKey && crossSigned);
+}
+
+class _IdentityClient extends _Client {
+  _IdentityClient() {
+    firstSyncReceived = Future<void>.value();
+    for (final type in [
+      matrix.EventTypes.MegolmBackup,
+      matrix.EventTypes.CrossSigningSelfSigning,
+      matrix.EventTypes.CrossSigningUserSigning,
+      matrix.EventTypes.CrossSigningMasterKey,
+    ]) {
+      accountData[type] = matrix.BasicEvent(type: type, content: {});
+    }
+    userDeviceKeys[userID]!.deviceKeys[deviceID] = device;
+  }
+
+  @override
+  crypto.Encryption createEncryption() => _IdentityEncryption(this);
+  _Signing get signing => encryption.crossSigning as _Signing;
+}
+
+class _IdentityEncryption extends crypto.Encryption {
+  _IdentityEncryption(_IdentityClient client) : super(client: client);
+  @override
+  signing.CrossSigning get crossSigning => _signing;
+  late final _signing = _Signing(this);
+  @override
+  crypto.KeyManager get keyManager => _backup;
+  late final _backup = _Backup(this);
+}
+
+class _Signing extends signing.CrossSigning {
+  _Signing(super.encryption);
+  String? usedSecret;
+  @override
+  bool get enabled => true;
+  @override
+  Future<bool> isCached() async => true;
+  @override
+  Future<void> selfSign({
+    String? passphrase,
+    String? recoveryKey,
+    String? keyOrPassphrase,
+    crypto.OpenSSSS? openSsss,
+  }) async {
+    usedSecret = keyOrPassphrase;
+    (client as _IdentityClient).device.crossSigned = true;
+  }
+}
+
+class _Backup extends crypto.KeyManager {
+  _Backup(super.encryption);
+  @override
+  bool get enabled => true;
+  @override
+  Future<bool> isCached() async => true;
 }
 
 class _Database implements matrix.DatabaseApi {
