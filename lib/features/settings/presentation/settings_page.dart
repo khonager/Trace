@@ -1,3 +1,4 @@
+import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'package:trace/features/lock/hidden_chats.dart';
 import 'package:trace/features/lock/lock_widgets.dart';
 import 'missing_keys_tile.dart';
@@ -683,79 +684,15 @@ class _OwnPictureDialogState extends State<_OwnPictureDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760, maxHeight: 780),
-      child: SizedBox(
-        width: 760,
-        height: MediaQuery.sizeOf(context).height * .8,
-        child: Column(
-          children: [
-            Row(
-              children: [
-                const SizedBox(width: 16),
-                Expanded(child: Text('${widget.name} profile picture')),
-                IconButton(
-                  key: const Key('download-own-profile-picture'),
-                  tooltip: 'Download profile picture',
-                  onPressed: _saving ? null : _download,
-                  icon: const Icon(Icons.download_outlined),
-                ),
-                IconButton(
-                  tooltip: 'Close',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-            Expanded(
-              child: FutureBuilder<Uint8List>(
-                future: widget.image,
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) {
-                    return Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        FutureBuilder<Uint8List>(
-                          future: widget.thumbnail,
-                          builder: (context, preview) => preview.hasData
-                              ? Image.memory(preview.data!, fit: BoxFit.contain)
-                              : const SizedBox.shrink(),
-                        ),
-                        Align(
-                          alignment: Alignment.bottomCenter,
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: snapshot.hasError
-                                ? const Text(
-                                    'Could not load the full-size picture.',
-                                  )
-                                : const Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      CircularProgressIndicator(),
-                                      SizedBox(height: 8),
-                                      Text('Loading full-size picture…'),
-                                    ],
-                                  ),
-                          ),
-                        ),
-                      ],
-                    );
-                  }
-                  return InteractiveViewer(
-                    minScale: .5,
-                    maxScale: 6,
-                    child: SizedBox.expand(
-                      child: Image.memory(snapshot.data!, fit: BoxFit.contain),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
+  Widget build(BuildContext context) => ProfilePictureViewer(
+    name: widget.name,
+    image: widget.image,
+    thumbnail: widget.thumbnail,
+    downloadAction: IconButton(
+      key: const Key('download-own-profile-picture'),
+      tooltip: 'Download profile picture',
+      onPressed: _saving ? null : _download,
+      icon: const Icon(Icons.download_outlined),
     ),
   );
 }

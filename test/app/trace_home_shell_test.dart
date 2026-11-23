@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/app/trace_app.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
+import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart';
 import 'package:trace/features/settings/application/appearance_settings.dart';
 
@@ -61,7 +62,10 @@ void main() {
       await tester.pump();
       expect(find.text('Loading full-size picture…'), findsOneWidget);
       expect(
-        find.descendant(of: find.byType(Dialog), matching: find.byType(Image)),
+        find.descendant(
+          of: find.byType(ProfilePictureViewer),
+          matching: find.byType(Image),
+        ),
         findsOneWidget,
       );
       original.complete(bytes);
@@ -306,11 +310,12 @@ void main() {
 
     expect(find.byKey(const Key('profile-picture-preview')), findsOneWidget);
     final viewerSize = tester.getSize(find.byType(InteractiveViewer));
-    expect(viewerSize.width, greaterThan(600));
-    expect(
-      tester.getSize(find.byKey(const Key('profile-picture-preview'))),
-      viewerSize,
+    expect(viewerSize, const Size(1200, 800));
+    final pictureSize = tester.getSize(
+      find.byKey(const Key('profile-picture-preview')),
     );
+    expect(pictureSize.width, lessThan(viewerSize.width));
+    expect(pictureSize.height, lessThan(viewerSize.height));
     expect(find.byKey(const Key('download-profile-picture')), findsOneWidget);
     expect(find.text('Maya profile picture'), findsOneWidget);
   });

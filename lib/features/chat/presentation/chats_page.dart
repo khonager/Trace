@@ -1,3 +1,4 @@
+import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'audio_message.dart';
 import 'message_list.dart';
 import 'voice_message_dialog.dart';
@@ -5429,121 +5430,22 @@ class _ProfilePictureDialogState extends State<_ProfilePictureDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    clipBehavior: Clip.antiAlias,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760, maxHeight: 780),
-      child: SizedBox(
-        width: 760,
-        height: MediaQuery.sizeOf(context).height * .86,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${widget.name} profile picture',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  IconButton(
-                    key: const Key('download-profile-picture'),
-                    tooltip: 'Download original',
-                    onPressed: _downloading ? null : _download,
-                    icon: _downloading
-                        ? const SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.download_outlined),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: ColoredBox(
-                color: Colors.black,
-                child: FutureBuilder<Uint8List>(
-                  future: widget.image,
-                  builder: (context, snapshot) {
-                    if (!snapshot.hasData) {
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          FutureBuilder<Uint8List>(
-                            future: widget.thumbnail,
-                            initialData: widget.cachedThumbnail,
-                            builder: (context, preview) => preview.hasData
-                                ? Image.memory(
-                                    preview.data!,
-                                    fit: BoxFit.contain,
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                          Align(
-                            alignment: Alignment.bottomCenter,
-                            child: Container(
-                              color: Colors.black54,
-                              padding: const EdgeInsets.all(16),
-                              child: snapshot.hasError
-                                  ? const Text(
-                                      'Could not load the full-size picture.',
-                                      style: TextStyle(color: Colors.white),
-                                    )
-                                  : const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        SizedBox.square(
-                                          dimension: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        ),
-                                        SizedBox(width: 12),
-                                        Text(
-                                          'Loading full-size picture…',
-                                          style: TextStyle(color: Colors.white),
-                                        ),
-                                      ],
-                                    ),
-                            ),
-                          ),
-                        ],
-                      );
-                    }
-                    return InteractiveViewer(
-                      minScale: .5,
-                      maxScale: 6,
-                      child: SizedBox.expand(
-                        child: Image.memory(
-                          snapshot.data!,
-                          key: const Key('profile-picture-preview'),
-                          fit: BoxFit.contain,
-                          filterQuality: FilterQuality.high,
-                          errorBuilder: (_, _, _) => const Text(
-                            'This image format cannot be displayed.',
-                            style: TextStyle(color: Colors.white70),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+  Widget build(BuildContext context) => ProfilePictureViewer(
+    name: widget.name,
+    image: widget.image,
+    thumbnail: widget.thumbnail,
+    cachedThumbnail: widget.cachedThumbnail,
+    imageKey: const Key('profile-picture-preview'),
+    downloadAction: IconButton(
+      key: const Key('download-profile-picture'),
+      tooltip: 'Download original',
+      onPressed: _downloading ? null : _download,
+      icon: _downloading
+          ? const SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.download_outlined),
     ),
   );
 }
