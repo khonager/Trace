@@ -1,0 +1,65 @@
+name: iOS TestFlight
+on:
+  push:
+    branches: [unstable]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/testflight.yml'
+      - 'scripts/testflight.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trace-testflight
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    if: github.repository == 'khonager/Trace'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.3'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+      - run: flutter pub get --enforce-lockfile
+      - name: Check signing configuration
+        id: signing
+        env:
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          ready=true
+          for key in IOS_DISTRIBUTION_P12_BASE64 IOS_PROFILE_BASE64 ASC_PRIVATE_KEY ASC_ISSUER_ID ASC_KEY_ID; do
+            if [[ -z "${!key}" ]]; then
+              echo "::warning::Missing $key"
+              ready=false
+            fi
+          done
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+      - name: Compile device release
+        run: flutter build ios --release --no-codesign
+      - name: Launch Trace on a fresh iPhone simulator
+        run: |
+          flutter build ios --simulator --debug
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
+          launch=$(xcrun simctl launch "$device" de.khonager.trace)
+          sleep 12
+          ps -p "${launch##* }" -o comm= | grep '/Runner.app/Runner'
+      - name: Require distribution credentials
+        if: steps.signing.outputs.ready != 'true'
+        run: |
+          echo "::error::Set the missing Trace Actions secrets and rerun this job."
+          exit 1
