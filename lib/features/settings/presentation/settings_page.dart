@@ -747,6 +747,15 @@ class _AppearanceCard extends StatelessWidget {
         title: const Text('Appearance'),
         subtitle: const Text('Shape the chat view on this device'),
         children: [
+          SwitchListTile(
+            key: const Key('media-suggestions-switch'),
+            title: const Text('Suggest GIFs and stickers'),
+            subtitle: const Text(
+              'Match on this device as you type. Tap to preview a favorite or open search.',
+            ),
+            value: settings.mediaSuggestions,
+            onChanged: settings.setMediaSuggestions,
+          ),
           _AppearanceSlider(
             key: const Key('sticker-size-slider'),
             label: 'Sticker size',

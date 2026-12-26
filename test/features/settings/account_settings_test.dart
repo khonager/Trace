@@ -287,16 +287,28 @@ void main() {
     await tester.tap(find.byKey(const Key('appearance-settings')));
     await tester.pumpAndSettle();
 
+    final toggle = find.byKey(const Key('media-suggestions-switch'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(appearance.mediaSuggestions, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(appearance.mediaSuggestions, isFalse);
     final stickerSlider = find.descendant(
       of: find.byKey(const Key('sticker-size-slider')),
       matching: find.byType(Slider),
     );
     expect(tester.widget<Slider>(stickerSlider).value, 144);
+    await tester.ensureVisible(stickerSlider);
     await tester.drag(stickerSlider, const Offset(90, 0));
     await tester.pump();
     expect(tester.widget<Slider>(stickerSlider).value, greaterThan(144));
     expect(find.text('${appearance.stickerSize.round()} px'), findsOneWidget);
 
+    await tester.ensureVisible(
+      find.byKey(const Key('profile-background-switch')),
+    );
     await tester.tap(find.byKey(const Key('profile-background-switch')));
     await tester.pump();
     expect(

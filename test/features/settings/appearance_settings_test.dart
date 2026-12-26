@@ -11,10 +11,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final first = AppearanceSettings();
       await first.load();
+      expect(first.mediaSuggestions, isFalse);
       expect(first.stickerSize, 144);
       expect(first.chatPeekWidth, 28);
       expect(first.useProfileBackground, isTrue);
 
+      first.setMediaSuggestions(true);
       first.setStickerSize(192);
       first.setChatPeekWidth(0);
       first.setSeparateGroups(true);
@@ -24,15 +26,25 @@ void main() {
 
       final second = AppearanceSettings();
       await second.load();
+      expect(second.mediaSuggestions, isTrue);
       expect(second.stickerSize, 192);
       expect(second.chatPeekWidth, 0);
       expect(second.separateGroups, isTrue);
       expect(second.useProfileBackground, isFalse);
       expect(second.backgroundBlur, 12);
 
+      second.setMediaSuggestions(false);
+      await second.flush();
+      final disabled = AppearanceSettings();
+      await disabled.load();
+      expect(disabled.mediaSuggestions, isFalse);
+      disabled.dispose();
+
+      second.setMediaSuggestions(true);
       await second.reset();
       final restored = AppearanceSettings();
       await restored.load();
+      expect(restored.mediaSuggestions, isFalse);
       expect(restored.stickerSize, 144);
       expect(restored.chatPeekWidth, 28);
       expect(restored.separateGroups, isFalse);

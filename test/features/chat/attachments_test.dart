@@ -8,6 +8,8 @@ import 'package:trace/features/chat/application/attachment_picker.dart';
 import 'package:trace/features/chat/application/composer_actions.dart';
 import 'package:trace/features/chat/application/media_favorites.dart';
 import 'package:trace/features/chat/application/media_search.dart';
+import 'package:trace/features/settings/application/appearance_settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart';
 
 void main() {
@@ -127,6 +129,154 @@ void main() {
       findsOneWidget,
     );
     expect(pinStore.actions, [ComposerAction.gifSearch]);
+  });
+
+  testWidgets('phone drafts use no media quota and manual search still works', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = AppearanceSettings();
+    addTearDown(settings.dispose);
+    final media = _FakeMediaSearch();
+    final client = _AttachmentClient();
+    await _openChat(
+      tester,
+      client: client,
+      picker: () async => null,
+      mediaSearch: media,
+      settings: settings,
+    );
+    final field = find.byKey(const Key('message-composer-room-1'));
+    final strip = find.byKey(const Key('media-ideas'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    for (final enabled in [false, true, false, true]) {
+      settings.setMediaSuggestions(enabled);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 40; i++) {
+        await tester.enterText(field, 'private $i danke');
+        await tester.pump();
+        expect(strip, enabled ? findsOneWidget : findsNothing);
+        expect(media.searches, 0);
+        expect(media.downloads, 0);
+      }
+    }
+    expect(
+      find
+          .byType(Image)
+          .evaluate()
+          .map((e) => (e.widget as Image).image)
+          .whereType<NetworkImage>(),
+      isEmpty,
+    );
+    final stale = tester
+        .widget<ActionChip>(find.widgetWithText(ActionChip, 'GIF · thanks'))
+        .onPressed!;
+    await tester.enterText(field, 'unrelated');
+    await tester.pump();
+    stale();
+    await tester.pumpAndSettle();
+    expect(strip, findsNothing);
+    expect(find.byKey(const Key('media-search-gif')), findsNothing);
+    await tester.enterText(field, 'private Geburtstag 🎂');
+    await tester.pump();
+    await tester.tap(find.text('GIF · birthday'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('media-search-gif')))
+          .controller!
+          .text,
+      'birthday',
+    );
+    expect(media.searches, 0);
+    expect(media.downloads, 0);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'private Geburtstag 🎂',
+    );
+    await _chooseComposerAction(tester, 'Search GIFs');
+    await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
+    await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pumpAndSettle();
+    expect(media.searches, 1);
+    expect(media.query, 'waves');
+    expect(media.downloads, 0);
+    expect(client.sentName, isNull);
+    await tester.tap(find.byKey(const Key('media-search-result-wave')));
+    await tester.pumpAndSettle();
+    expect(media.downloads, 1);
+    expect(client.sentName, 'A-wave.gif');
+    await tester.enterText(field, 'hallo');
+    await tester.pump();
+    expect(find.text('A wave'), findsOneWidget);
+    expect(
+      find.descendant(of: strip, matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    settings.setMediaSuggestions(false);
+    await tester.pumpAndSettle();
+    expect(strip, findsNothing);
+    settings.setMediaSuggestions(true);
+    await tester.pumpAndSettle();
+    expect(find.text('A wave'), findsNothing);
+    expect(media.searches, 1);
+    expect(media.downloads, 1);
+    await tester.enterText(field, '');
+    await tester.pumpAndSettle();
+    expect(strip, findsNothing);
+  });
+
+  testWidgets('saved sticker opens a preview only on tap', (tester) async {
+    final settings = AppearanceSettings()..mediaSuggestions = true;
+    addTearDown(settings.dispose);
+    final media = _FakeMediaSearch();
+    final client = _AttachmentClient();
+    final store = _MemoryFavoriteStore()
+      ..favorites = [
+        MediaSearchResult(
+          id: 'cat',
+          title: 'Sleepy kitten',
+          previewUri: Uri.parse('https://example.org/cat.gif'),
+          downloadUri: Uri.parse('https://example.org/cat.gif'),
+          mimeType: 'image/gif',
+          source: 'Brave',
+        ),
+      ];
+    await _openChat(
+      tester,
+      client: client,
+      picker: () async => null,
+      mediaSearch: media,
+      favoriteStore: store,
+      settings: settings,
+    );
+    await tester.enterText(
+      find.byKey(const Key('message-composer-room-1')),
+      'Katze',
+    );
+    await tester.pumpAndSettle();
+    final strip = find.byKey(const Key('media-ideas'));
+    expect(
+      find.descendant(of: strip, matching: find.byType(Image)),
+      findsNothing,
+    );
+    final preview = find.byTooltip('Preview Sticker · Sleepy kitten');
+    await tester.ensureVisible(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('media-search-result-cat')), findsOneWidget);
+    expect(media.searches, 0);
+    expect(media.downloads, 0);
+    expect(client.sentName, isNull);
+    await tester.tap(find.byKey(const Key('media-search-result-cat')));
+    await tester.pumpAndSettle();
+    expect(client.sentName, 'sticker-Sleepy-kitten.gif');
+    expect(media.downloads, 1);
   });
 
   testWidgets('searches for and sends a GIF through the media port', (
@@ -260,22 +410,28 @@ Future<void> _openChat(
   ComposerActionPinStore? pinStore,
   MediaSearchPort? mediaSearch,
   MediaFavoriteStore? favoriteStore,
+  AppearanceSettings? settings,
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(800, 900);
+  tester.view.physicalSize = settings == null
+      ? const Size(800, 900)
+      : const Size(375, 812);
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(splashFactory: InkRipple.splashFactory),
       home: Scaffold(
-        body: ChatsPage(
-          client: client,
-          pickAttachment: picker,
-          pickPhoto: photoPicker,
-          composerActionPinStore: pinStore,
-          mediaSearch: mediaSearch,
-          mediaFavoriteStore: favoriteStore ?? _MemoryFavoriteStore(),
+        body: AppearanceScope(
+          settings: settings ?? AppearanceSettings(),
+          child: ChatsPage(
+            client: client,
+            pickAttachment: picker,
+            pickPhoto: photoPicker,
+            composerActionPinStore: pinStore,
+            mediaSearch: mediaSearch,
+            mediaFavoriteStore: favoriteStore ?? _MemoryFavoriteStore(),
+          ),
         ),
       ),
     ),
@@ -314,6 +470,8 @@ final class _MemoryPinStore implements ComposerActionPinStore {
 }
 
 final class _FakeMediaSearch implements MediaSearchPort {
+  int searches = 0;
+  int downloads = 0;
   String? query;
   MediaSearchSafety? safety;
 
@@ -326,6 +484,7 @@ final class _FakeMediaSearch implements MediaSearchPort {
     required MediaSearchKind kind,
     required MediaSearchSafety safety,
   }) async {
+    searches++;
     this.query = query;
     this.safety = safety;
     return [
@@ -341,11 +500,13 @@ final class _FakeMediaSearch implements MediaSearchPort {
   }
 
   @override
-  Future<DownloadedMedia> download(MediaSearchResult result) async =>
-      DownloadedMedia(
-        bytes: Uint8List.fromList([71, 73, 70]),
-        mimeType: 'image/gif',
-      );
+  Future<DownloadedMedia> download(MediaSearchResult result) async {
+    downloads++;
+    return DownloadedMedia(
+      bytes: Uint8List.fromList([71, 73, 70]),
+      mimeType: 'image/gif',
+    );
+  }
 }
 
 final class _AttachmentClient implements MatrixClientPort {

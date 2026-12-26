@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/media_favorites.dart';
 import 'package:trace/features/chat/application/media_search.dart';
+import 'package:trace/features/chat/application/media_ideas.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +24,39 @@ void main() {
     expect(stickers.single.id, 'sticker-one');
     expect(stickers.single.source, 'GIPHY');
   });
+
+  test(
+    'local suggestions discard unsafe entries, deduplicate and limit matches',
+    () {
+      MediaIdea idea(String id, {String scheme = 'https'}) => (
+        result: MediaSearchResult(
+          id: id,
+          title: 'Birthday party',
+          previewUri: Uri.parse('$scheme://example.org/preview'),
+          downloadUri: Uri.parse('$scheme://example.org/download'),
+          mimeType: 'image/gif',
+          source: 'Brave',
+        ),
+        kind: MediaSearchKind.gif,
+        bytes: null,
+        term: '',
+      );
+      final index = MediaIdeaIndex([
+        idea('bad', scheme: 'file'),
+        idea(''),
+        idea('a'),
+        idea('a'),
+        idea('b'),
+        idea('c'),
+      ]);
+      final matches = index.match('Alles Gute zum Geburtstag!');
+      expect(matches.map((item) => item.result?.id), ['a', 'b', null]);
+      expect(matches.last.term, 'birthday');
+      expect(index.match('celebration unrelated text today here'), isEmpty);
+      expect(index.match('history'), isEmpty);
+      expect(index.match(''), isEmpty);
+    },
+  );
 
   test('ignores malformed stored favorites', () async {
     SharedPreferences.setMockInitialValues({

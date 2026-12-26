@@ -1,5 +1,7 @@
 import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'audio_message.dart';
+import 'media_idea_strip.dart';
+import '../application/media_ideas.dart';
 import 'message_list.dart';
 import 'voice_message_dialog.dart';
 import 'package:trace/features/chat/application/voice_recording.dart';
@@ -145,6 +147,10 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   bool _attachmentBusy = false;
   late final MediaSearchPort _mediaSearch;
   late final MediaFavoriteStore _mediaFavoriteStore;
+  final _recentPicks = <MediaIdea>[];
+  String? _recentRoom;
+  int _pickerRevision = 0;
+  bool _suggestionsEnabled = false;
   late final ComposerActionPinStore _composerActionPinStore;
   List<ComposerAction> _pinnedComposerActions = const [];
   double _transitionTravel = 1;
@@ -340,6 +346,12 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _locks = LockScope.of(context);
+    _suggestionsEnabled =
+        AppearanceScope.maybeOf(context)?.mediaSuggestions ?? false;
+    if (!_suggestionsEnabled ||
+        (_recentRoom != null && _locks?.locked(_recentRoom!) == true)) {
+      _recentPicks.clear();
+    }
     if (widget.client != null) {
       _applyRooms(_allRooms);
     } else {
@@ -1134,9 +1146,37 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _showMediaSearch(MediaSearchKind kind) async {
+  Widget? _mediaIdeas() {
+    if (!_suggestionsEnabled ||
+        widget.client == null ||
+        !_mediaSearch.isConfigured ||
+        _conversations.isEmpty) {
+      return null;
+    }
+    final room = _conversations[_activeConversation].id;
+    return MediaIdeaStrip(
+      key: ValueKey((room, _pickerRevision)),
+      controller: _composerController,
+      favorites: _mediaFavoriteStore,
+      recent: room == _recentRoom ? _recentPicks : const [],
+      onPick: (idea) {
+        if (_suggestionsEnabled && _inRoom(room)) {
+          unawaited(_showMediaSearch(idea.kind, idea: idea));
+        }
+      },
+    );
+  }
+
+  bool _inRoom(String room) =>
+      mounted &&
+      _conversations.isNotEmpty &&
+      _conversations[_activeConversation].id == room &&
+      _locks?.locked(room) != true;
+
+  Future<void> _showMediaSearch(MediaSearchKind kind, {MediaIdea? idea}) async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
+    final roomId = _conversations[_activeConversation].id;
     final result = await showModalBottomSheet<MediaSearchResult>(
       context: context,
       isScrollControlled: true,
@@ -1145,14 +1185,16 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         kind: kind,
         mediaSearch: _mediaSearch,
         favoriteStore: _mediaFavoriteStore,
+        idea: idea,
       ),
     );
-    if (result == null || !mounted) return;
+    if (!_inRoom(roomId) || client != widget.client) return;
+    if (_suggestionsEnabled) setState(() => _pickerRevision++);
+    if (result == null) return;
     setState(() => _attachmentBusy = true);
     try {
       final downloaded = await _mediaSearch.download(result);
-      if (!mounted) return;
-      final roomId = _conversations[_activeConversation].id;
+      if (!_inRoom(roomId) || client != widget.client) return;
       await client.sendFile(
         roomId: roomId,
         name:
@@ -1160,7 +1202,26 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         bytes: downloaded.bytes,
         mimeType: downloaded.mimeType,
       );
-      if (!mounted) return;
+      if (!mounted || !_inRoom(roomId) || client != widget.client) return;
+      // Keep at most four small previews from explicit picks in this room.
+      if (_suggestionsEnabled && validMediaIdea(result)) {
+        if (_recentRoom != roomId) _recentPicks.clear();
+        _recentRoom = roomId;
+        _recentPicks.removeWhere(
+          (item) =>
+              item.kind == kind &&
+              mediaFavoriteId(item.result!) == mediaFavoriteId(result),
+        );
+        _recentPicks.insert(0, (
+          kind: kind,
+          result: result,
+          term: '',
+          bytes: downloaded.bytes.length <= 512 * 1024
+              ? downloaded.bytes
+              : null,
+        ));
+        if (_recentPicks.length > 4) _recentPicks.removeLast();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1634,6 +1695,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
               onToggleComposerActionPinned: _toggleComposerActionPinned,
               onKeyboardContent: _sendKeyboardContent,
               onComposerChanged: _composerChanged,
+              mediaIdeas: _mediaIdeas(),
               onLoadOlder: _loadOlder,
               onMessageLongPress: _showMessageActions,
               onMessageTap: _replyToMessage,
@@ -1813,6 +1875,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
                             _toggleComposerActionPinned,
                         onKeyboardContent: _sendKeyboardContent,
                         onComposerChanged: _composerChanged,
+                        mediaIdeas: _mediaIdeas(),
                         onLoadOlder: _loadOlder,
                         onMessageLongPress: _showMessageActions,
                         onMessageTap: _replyToMessage,
@@ -2387,6 +2450,7 @@ class _FocusedChatWorkspace extends StatelessWidget {
     required this.onToggleComposerActionPinned,
     required this.onKeyboardContent,
     required this.onComposerChanged,
+    required this.mediaIdeas,
     required this.onLoadOlder,
     required this.onMessageLongPress,
     required this.onMessageTap,
@@ -2429,6 +2493,7 @@ class _FocusedChatWorkspace extends StatelessWidget {
   final ValueChanged<ComposerAction> onToggleComposerActionPinned;
   final ValueChanged<KeyboardInsertedContent> onKeyboardContent;
   final ValueChanged<String> onComposerChanged;
+  final Widget? mediaIdeas;
   final AsyncCallback onLoadOlder;
   final ValueChanged<_ChatMessage> onMessageLongPress;
   final ValueChanged<_ChatMessage> onMessageTap;
@@ -2474,6 +2539,7 @@ class _FocusedChatWorkspace extends StatelessWidget {
         onToggleComposerActionPinned: onToggleComposerActionPinned,
         onKeyboardContent: onKeyboardContent,
         onComposerChanged: onComposerChanged,
+        mediaIdeas: mediaIdeas,
         onLoadOlder: onLoadOlder,
         onMessageLongPress: onMessageLongPress,
         onMessageTap: onMessageTap,
@@ -2714,6 +2780,7 @@ class _ConversationView extends StatelessWidget {
     required this.onToggleComposerActionPinned,
     required this.onKeyboardContent,
     required this.onComposerChanged,
+    required this.mediaIdeas,
     required this.onLoadOlder,
     required this.onMessageLongPress,
     required this.onMessageTap,
@@ -2755,6 +2822,7 @@ class _ConversationView extends StatelessWidget {
   final ValueChanged<ComposerAction> onToggleComposerActionPinned;
   final ValueChanged<KeyboardInsertedContent> onKeyboardContent;
   final ValueChanged<String> onComposerChanged;
+  final Widget? mediaIdeas;
   final AsyncCallback onLoadOlder;
   final ValueChanged<_ChatMessage> onMessageLongPress;
   final ValueChanged<_ChatMessage> onMessageTap;
@@ -3048,6 +3116,7 @@ class _ConversationView extends StatelessWidget {
             onTogglePinned: onToggleComposerActionPinned,
             onKeyboardContent: onKeyboardContent,
             onChanged: onComposerChanged,
+            mediaIdeas: mediaIdeas,
             replyLabel: replyLabel,
             attachmentBusy: attachmentBusy,
             onCancelReply: onCancelReply,
@@ -4187,7 +4256,9 @@ class _PasteAttachmentIntent extends Intent {
 }
 
 class _MessageComposer extends StatefulWidget {
+  final Widget? mediaIdeas;
   const _MessageComposer({
+    required this.mediaIdeas,
     required this.controller,
     required this.conversationId,
     required this.onSend,
@@ -4582,6 +4653,16 @@ class _MessageComposerState extends State<_MessageComposer>
                   },
                 ),
               ),
+            if (!_recordingVoice &&
+                !_previewingVoice &&
+                !widget.attachmentBusy &&
+                pending.isEmpty &&
+                widget.replyLabel == null &&
+                widget.mediaIdeas != null &&
+                MediaQuery.sizeOf(context).height -
+                        MediaQuery.viewInsetsOf(context).bottom >
+                    360)
+              widget.mediaIdeas!,
             if (_recordingVoice)
               Container(
                 key: const Key('inline-voice-recording-bar'),
@@ -4852,7 +4933,9 @@ IconData _composerActionIcon(ComposerAction action) => switch (action) {
 };
 
 class _MediaSearchSheet extends StatefulWidget {
+  final MediaIdea? idea;
   const _MediaSearchSheet({
+    this.idea,
     required this.kind,
     required this.mediaSearch,
     required this.favoriteStore,
@@ -4874,10 +4957,15 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   String? _error;
   bool _searching = false;
   bool _showFavorites = false;
+  bool _submitted = false;
 
   @override
   void initState() {
     super.initState();
+    if (widget.idea case final idea?) {
+      _queryController.text = idea.term;
+      if (idea.result case final result?) _results = [result];
+    }
     _favoritesLoad = _loadFavorites();
   }
 
@@ -4902,6 +4990,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     if (query.isEmpty || _searching) return;
     setState(() {
       _searching = true;
+      _submitted = true;
       _error = null;
       _showFavorites = false;
     });
@@ -4971,7 +5060,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             child: TextField(
               key: Key('media-search-${widget.kind.name}'),
               controller: _queryController,
-              autofocus: true,
+              autofocus: widget.idea?.result == null,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _search(),
               decoration: InputDecoration(
@@ -5050,6 +5139,13 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         title: 'Search failed',
         body: error,
         action: TextButton(onPressed: _search, child: const Text('Try again')),
+      );
+    }
+    if (!_submitted && widget.idea?.result == null && widget.idea != null) {
+      return const _MediaSearchMessage(
+        icon: Icons.search,
+        title: 'Ready to search',
+        body: 'Edit the term or tap the arrow to search online.',
       );
     }
     if (_results.isEmpty) {

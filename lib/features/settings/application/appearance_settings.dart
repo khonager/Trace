@@ -12,6 +12,7 @@ class AppearanceSettings extends ChangeNotifier {
 
   double stickerSize = 144;
   double chatPeekWidth = 28;
+  bool mediaSuggestions = false;
   bool separateGroups = false;
   bool useProfileBackground = true;
   double backgroundBlur = 48;
@@ -24,6 +25,8 @@ class AppearanceSettings extends ChangeNotifier {
     );
     chatPeekWidth = (preferences.getDouble('${_prefix}chatPeekWidth') ?? 28)
         .clamp(0.0, 72.0);
+    mediaSuggestions =
+        preferences.getBool('${_prefix}mediaSuggestions') ?? false;
     separateGroups = preferences.getBool('${_prefix}separateGroups') ?? false;
     useProfileBackground =
         preferences.getBool('${_prefix}useProfileBackground') ?? true;
@@ -50,6 +53,11 @@ class AppearanceSettings extends ChangeNotifier {
     (value) => backgroundBlur = value,
   );
 
+  void setMediaSuggestions(bool value) {
+    _setBool('mediaSuggestions', value, (value) => mediaSuggestions = value);
+    unawaited(flush().catchError((Object _) {}));
+  }
+
   void setSeparateGroups(bool value) =>
       _setBool('separateGroups', value, (value) => separateGroups = value);
 
@@ -62,6 +70,7 @@ class AppearanceSettings extends ChangeNotifier {
   Future<void> reset() async {
     stickerSize = 144;
     chatPeekWidth = 28;
+    mediaSuggestions = false;
     separateGroups = false;
     useProfileBackground = true;
     backgroundBlur = 48;
@@ -69,6 +78,7 @@ class AppearanceSettings extends ChangeNotifier {
     _pending.addAll({
       'stickerSize': stickerSize,
       'chatPeekWidth': chatPeekWidth,
+      'mediaSuggestions': mediaSuggestions,
       'separateGroups': separateGroups,
       'useProfileBackground': useProfileBackground,
       'backgroundBlur': backgroundBlur,
