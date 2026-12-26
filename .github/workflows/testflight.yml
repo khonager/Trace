@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: trace-testflight-release
+  group: trace-unstable-testflight
   cancel-in-progress: false
 
 jobs:
@@ -93,13 +93,21 @@ jobs:
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - name: Compile device release
         run: flutter build ios --release --no-codesign --no-tree-shake-icons
+      - name: Check release bundle ID and SDK
+        run: |
+          plist=build/ios/iphoneos/Runner.app/Info.plist
+          [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
+          plutil -extract DTSDKName raw "$plist"
       - name: Launch Trace on a fresh iPhone simulator
         run: |
-          flutter build ios --simulator --debug
+          flutter build ios --simulator --debug --config-only
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
-          swiftc scripts/check-ios-login.swift -o "$RUNNER_TEMP/check-login"
+          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
+            -configuration Debug -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
+          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
+          xcrun --sdk macosx swiftc scripts/check-ios-login.swift -o "$RUNNER_TEMP/check-login"
           screen="$RUNNER_TEMP/login.png"
           trap 'rm -f "$screen"' EXIT
           for attempt in 1 2; do
