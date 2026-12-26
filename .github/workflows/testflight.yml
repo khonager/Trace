@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: trace-internal-upload
+  group: trace-testflight-release
   cancel-in-progress: false
 
 jobs:
@@ -76,7 +76,7 @@ jobs:
     env:
       BUILD_NUMBER: ${{ needs.preflight.outputs.number }}
       BUILD_NAME: ${{ needs.preflight.outputs.version }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -84,13 +84,15 @@ jobs:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: 'latest-stable'
+          xcode-version: '27.0'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.9'
       - run: flutter pub get --enforce-lockfile
+      - name: Prepare Rust for Matrix encryption
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - name: Compile device release
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --release --no-codesign --no-tree-shake-icons
       - name: Launch Trace on a fresh iPhone simulator
         run: |
           flutter build ios --simulator --debug
