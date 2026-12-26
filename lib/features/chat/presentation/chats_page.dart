@@ -346,12 +346,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _locks = LockScope.of(context);
-    _suggestionsEnabled =
-        AppearanceScope.maybeOf(context)?.mediaSuggestions ?? false;
-    if (!_suggestionsEnabled ||
-        (_recentRoom != null && _locks?.locked(_recentRoom!) == true)) {
-      _recentPicks.clear();
-    }
     if (widget.client != null) {
       _applyRooms(_allRooms);
     } else {
@@ -1746,6 +1740,12 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   );
 
   Widget _buildChats(BuildContext context) {
+    _suggestionsEnabled =
+        AppearanceScope.maybeOf(context)?.mediaSuggestions ?? false;
+    if (!_suggestionsEnabled ||
+        (_recentRoom != null && _locks?.locked(_recentRoom!) == true)) {
+      _recentPicks.clear();
+    }
     if (_selectedContextId == _groupsContextId &&
         !(AppearanceScope.maybeOf(context)?.separateGroups ?? false)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
