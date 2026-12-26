@@ -4,6 +4,8 @@ on:
     branches: [unstable]
     paths:
       - 'ios/**'
+      - 'scripts/check-ios-login.swift'
+      - 'lib/infrastructure/matrix/matrix_database_factory_io.dart'
       - '.github/workflows/testflight.yml'
       - 'scripts/testflight.py'
 
@@ -11,13 +13,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: trace-testflight
+  group: trace-internal-testflight
   cancel-in-progress: false
 
 jobs:
   ios:
     if: github.repository == 'khonager/Trace'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26.3'
+          xcode-version: 'latest-stable'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.9'
@@ -55,9 +57,18 @@ jobs:
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/ios/iphonesimulator/Runner.app
-          launch=$(xcrun simctl launch "$device" de.khonager.trace)
-          sleep 12
-          ps -p "${launch##* }" -o comm= | grep '/Runner.app/Runner'
+          swiftc scripts/check-ios-login.swift -o "$RUNNER_TEMP/check-login"
+          screen="$RUNNER_TEMP/login.png"
+          trap 'rm -f "$screen"' EXIT
+          for attempt in 1 2; do
+            xcrun simctl launch "$device" de.khonager.trace
+            sleep 15
+            xcrun simctl io "$device" screenshot "$screen"
+            "$RUNNER_TEMP/check-login" "$screen"
+            xcrun simctl terminate "$device" de.khonager.trace
+            data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
+            test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
+          done
       - name: Require distribution credentials
         if: steps.signing.outputs.ready != 'true'
         run: |

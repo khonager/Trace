@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:matrix/matrix.dart' as matrix;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -9,13 +10,15 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as desktop;
 Future<matrix.DatabaseApi> openMatrixDatabase({
   String profileId = 'default',
 }) async {
-  if (!Platform.isAndroid && !Platform.isLinux) {
+  if (!Platform.isAndroid && !Platform.isIOS && !Platform.isLinux) {
     throw UnsupportedError(
-      'Trace currently ships its Matrix database for Android and Linux.',
+      'Trace currently ships its Matrix database for Android, iOS, and Linux.',
     );
   }
 
-  final supportDirectory = await getApplicationSupportDirectory();
+  final supportDirectory = Platform.isIOS
+      ? await _iosMatrixDirectory()
+      : await getApplicationSupportDirectory();
   await supportDirectory.create(recursive: true);
   final safeProfileId = profileId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
   final suffix = safeProfileId == 'default' ? '' : '-$safeProfileId';
@@ -46,4 +49,13 @@ Future<matrix.DatabaseApi> openMatrixDatabase({
     fileStorageLocation: mediaDirectory.uri,
     deleteFilesAfterDuration: const Duration(days: 7),
   );
+}
+
+Future<Directory> _iosMatrixDirectory() async {
+  const storage = MethodChannel('de.khonager.trace/storage');
+  final root = await storage.invokeMethod<String>('prepareMatrixStorage');
+  if (root == null || root.isEmpty) {
+    throw StateError('Cannot protect Matrix files');
+  }
+  return Directory(root);
 }
