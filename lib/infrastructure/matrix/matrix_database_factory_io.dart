@@ -10,9 +10,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as desktop;
 Future<matrix.DatabaseApi> openMatrixDatabase({
   String profileId = 'default',
 }) async {
-  if (!Platform.isAndroid && !Platform.isIOS && !Platform.isLinux) {
+  if (!Platform.isAndroid &&
+      !Platform.isIOS &&
+      !Platform.isLinux &&
+      !Platform.isWindows) {
     throw UnsupportedError(
-      'Trace currently ships its Matrix database for Android, iOS, and Linux.',
+      'Trace currently ships its Matrix database for Android, iOS, Linux, and Windows.',
     );
   }
 
@@ -28,7 +31,7 @@ Future<matrix.DatabaseApi> openMatrixDatabase({
   );
   await mediaDirectory.create(recursive: true);
 
-  if (Platform.isLinux) {
+  if (Platform.isLinux || Platform.isWindows) {
     desktop.sqfliteFfiInit();
     final database = await desktop.databaseFactoryFfi.openDatabase(
       databasePath,

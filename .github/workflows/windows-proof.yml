@@ -1,0 +1,82 @@
+name: Trace Windows native proof
+on:
+  push:
+    branches: ['verify/windows-c934b0c']
+    paths:
+      - '.github/workflows/windows-proof.yml'
+      - 'tool/windows_probe.dart'
+      - 'lib/infrastructure/matrix/**'
+permissions:
+  contents: read
+jobs:
+  native-proof:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.41.9'
+          cache: false
+      - name: Generate provisional Windows runner
+        run: flutter create --platforms=windows --project-name=trace --org de.khonager --no-pub .
+      - run: flutter pub get
+      - name: Format and check platform adaptations
+        run: |
+          dart format tool/windows_probe.dart lib/infrastructure/matrix/matrix_native_library_io.dart lib/infrastructure/matrix/matrix_database_factory_io.dart
+          flutter analyze
+      - name: Build native probe
+        run: flutter build windows --release --target=tool/windows_probe.dart
+      - name: Native Windows crypto and GUI proof
+        run: |
+          $release = Resolve-Path 'build/windows/x64/runner/Release'
+          $exe = Join-Path $release 'trace.exe'
+          $dll = Join-Path $release 'vodozemac_bindings_dart.dll'
+          if (!(Test-Path $exe) -or !(Test-Path $dll)) { throw 'Required native app or E2EE DLL is missing' }
+          Get-FileHash -Algorithm SHA256 $dll
+          $marker = Join-Path $env:RUNNER_TEMP 'trace-windows-probe.txt'
+          $env:TRACE_WINDOWS_PROBE_RESULT = $marker
+          $process = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if (Test-Path $marker) {
+                $proof = Get-Content $marker -Raw
+                Write-Host $proof
+                if (!$proof.StartsWith('PASS:')) { throw 'Native Trace probe failed' }
+                if ($process.MainWindowHandle -ne 0) { break }
+              }
+              if ($process.HasExited) { throw 'Trace exited before proof completed' }
+            } until ((Get-Date) -gt $deadline)
+            if (!(Test-Path $marker) -or $process.MainWindowHandle -eq 0) { throw 'Trace did not complete startup and show its window' }
+            Start-Sleep -Seconds 5
+            if ($process.HasExited) { throw 'Trace did not stay running' }
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+          }
+      - name: Build normal release entry point
+        run: flutter build windows --release
+      - name: Verify native normal application opens
+        run: |
+          $release = Resolve-Path 'build/windows/x64/runner/Release'
+          $exe = Join-Path $release 'trace.exe'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Seconds 1
+              $process.Refresh()
+              if ($process.HasExited) { throw 'Trace exited during startup' }
+            } until ($process.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
+            if ($process.MainWindowHandle -eq 0) { throw 'Trace did not open a window' }
+            Start-Sleep -Seconds 5
+            if ($process.HasExited) { throw 'Trace did not stay running' }
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id }
+          }

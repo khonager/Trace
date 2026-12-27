@@ -5,6 +5,10 @@ String get matrixCryptoLibraryPath {
     final executableDirectory = File(Platform.resolvedExecutable).parent.path;
     return '$executableDirectory${Platform.pathSeparator}lib${Platform.pathSeparator}';
   }
+  if (Platform.isWindows) {
+    final executableDirectory = File(Platform.resolvedExecutable).parent.path;
+    return '$executableDirectory${Platform.pathSeparator}';
+  }
   return './';
 }
 
