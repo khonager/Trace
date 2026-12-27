@@ -751,7 +751,7 @@ class _AppearanceCard extends StatelessWidget {
             key: const Key('media-suggestions-switch'),
             title: const Text('Suggest GIFs and stickers'),
             subtitle: const Text(
-              'Show animated stickers from the offline pack as you type. Tap to preview before sending.',
+              'Show matching results only when online suggestions are enabled. Tap to preview before sending.',
             ),
             value: settings.mediaSuggestions,
             onChanged: settings.setMediaSuggestions,
@@ -760,7 +760,7 @@ class _AppearanceCard extends StatelessWidget {
             const ListTile(
               key: Key('offline-only-suggestions'),
               leading: Icon(Icons.cloud_off_outlined),
-              title: Text('Offline suggestions only'),
+              title: Text('Online suggestions unavailable'),
               subtitle: Text(
                 'This build has no dedicated GIPHY search key for suggestions. Use + in chat to search for GIFs and stickers manually.',
               ),

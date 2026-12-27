@@ -2,66 +2,29 @@ import 'package:flutter/material.dart';
 
 import '../application/media_ideas.dart';
 
-class MediaIdeaStrip extends StatelessWidget {
-  const MediaIdeaStrip({
-    super.key,
-    required this.controller,
-    required this.recent,
-    required this.onPick,
-  });
-
-  final TextEditingController controller;
-  final List<MediaIdea> recent;
-  final ValueChanged<MediaIdea> onPick;
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: controller,
-    builder: (context, value, _) {
-      final ideas = mediaIdeasFor(value.text, recent: recent);
-      if (ideas.isEmpty) return const SizedBox.shrink();
-      return SizedBox(
-        key: const Key('media-ideas'),
-        height: 66,
-        child: ListView.separated(
-          key: ValueKey(ideas.first),
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.only(bottom: 8),
-          itemCount: ideas.length,
-          cacheExtent: 72,
-          separatorBuilder: (_, _) => const SizedBox(width: 6),
-          itemBuilder: (context, i) {
-            final idea = ideas[i];
-            return Semantics(
-              button: true,
-              label: 'Preview ${idea.title}',
-              child: Material(
-                clipBehavior: Clip.antiAlias,
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  key: Key('suggest-${idea.name}'),
-                  onTap: () {
-                    if (!context.mounted || controller.text != value.text) {
-                      return;
-                    }
-                    onPick(idea);
-                  },
-                  child: Image.asset(
-                    idea.thumbnail,
-                    width: 58,
-                    height: 58,
-                    fit: BoxFit.cover,
-                    excludeFromSemantics: true,
-                  ),
-                ),
-              ),
-            );
-          },
+Future<MediaIdea?> chooseLocalSticker(BuildContext context) =>
+    showModalBottomSheet<MediaIdea>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => GridView.builder(
+        padding: const EdgeInsets.all(12),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 96,
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
         ),
-      );
-    },
-  );
-}
+        itemCount: MediaIdea.values.length,
+        itemBuilder: (context, index) {
+          final idea = MediaIdea.values[index];
+          return InkWell(
+            key: Key('local-sticker-${idea.name}'),
+            onTap: () => Navigator.pop(context, idea),
+            child: Image.asset(idea.thumbnail, semanticLabel: idea.title),
+          );
+        },
+      ),
+    );
 
 Future<bool> previewSticker(BuildContext context, MediaIdea idea) async =>
     await showModalBottomSheet<bool>(

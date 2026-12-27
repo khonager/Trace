@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/media_favorites.dart';
 import 'package:trace/features/chat/application/media_search.dart';
-import 'package:trace/features/chat/application/media_ideas.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -24,28 +23,6 @@ void main() {
     expect(stickers.single.id, 'sticker-one');
     expect(stickers.single.source, 'GIPHY');
   });
-
-  test(
-    'offline stickers rank matches but never require a recognized keyword',
-    () {
-      expect(mediaIdeasFor('Test').first, MediaIdea.lab);
-      expect(mediaIdeasFor('Random').first, MediaIdea.dice);
-      expect(mediaIdeasFor('haha').first, MediaIdea.laugh);
-      expect(mediaIdeasFor('Alles Gute zum Geburtstag!').first, MediaIdea.cake);
-      for (final draft in ['Zyxquorb', '猫', '🥑', '?', '6', 'a' * 8000]) {
-        expect(mediaIdeasFor(draft).toSet(), hasLength(12));
-      }
-      expect(mediaIdeasFor('   '), isEmpty);
-      expect(
-        mediaIdeasFor('novel', recent: [MediaIdea.planet]).first,
-        MediaIdea.planet,
-      );
-      expect(
-        mediaIdeasFor('Random', recent: [MediaIdea.planet]).first,
-        MediaIdea.dice,
-      );
-    },
-  );
 
   test('ignores malformed stored favorites', () async {
     SharedPreferences.setMockInitialValues({

@@ -397,12 +397,23 @@ void main() {
         client: () => MockClient((request) async {
           calls.add(request.url);
           if (request.url.host == 'api.giphy.com') {
+            final query = request.url.queryParameters['q'];
+            if (query == 'Offline now') throw http.ClientException('offline');
+            if (query == 'Empty result') {
+              return http.Response(
+                '{"data":[]}',
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+            }
             return http.Response(
               jsonEncode({
                 'data': [
                   for (final id in ['first', 'second'])
                     {
                       'title': id,
+                      if (id == 'second')
+                        'alt_text': query == 'Rain today' ? 'Penguin' : query,
                       'username': 'synthetic',
                       'images': {
                         'fixed_width_small_still': {
@@ -463,6 +474,16 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
       }
       expect(calls, isEmpty);
+      for (final draft in ['Offline now', 'Empty result', 'Rain today']) {
+        await tester.enterText(field, draft);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+        expect(calls.single.path, '/v1/gifs/search');
+        expect(find.byKey(const Key('online-gifs')), findsNothing);
+        expect(find.byKey(const Key('media-ideas')), findsNothing);
+        calls.clear();
+        now = now.add(const Duration(seconds: 16));
+      }
       for (final word in [
         'Test',
         'Random',
@@ -579,7 +600,7 @@ void main() {
       await tester.enterText(field, 'a private draft');
       await tester.pump(const Duration(seconds: 18));
       expect(calls, isEmpty);
-      expect(find.byKey(const Key('media-ideas')), findsOneWidget);
+      expect(find.byKey(const Key('media-ideas')), findsNothing);
       await tester.enterText(field, '');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('online-gifs')), findsNothing);
@@ -696,7 +717,7 @@ void main() {
       'example random',
     ]);
     expect(find.byKey(const Key('online-gifs')), findsNothing);
-    expect(find.byKey(const Key('media-ideas')), findsOneWidget);
+    expect(find.byKey(const Key('media-ideas')), findsNothing);
     expect(manual.searches, 0);
     await _chooseComposerAction(tester, 'Search GIFs');
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
@@ -737,7 +758,7 @@ void main() {
       for (var i = 0; i < 40; i++) {
         await tester.enterText(field, 'private $i zyxq${i}zz');
         await tester.pump();
-        expect(strip, enabled ? findsOneWidget : findsNothing);
+        expect(strip, findsNothing);
         expect(media.searches, 0);
         expect(media.downloads, 0);
       }
@@ -750,31 +771,12 @@ void main() {
           .whereType<NetworkImage>(),
       isEmpty,
     );
-    await tester.enterText(field, 'Test');
-    await tester.pump();
-    final lab = find.byKey(const Key('suggest-lab'));
-    final stale = tester.widget<InkWell>(lab).onTap!;
-    final images = find.descendant(of: strip, matching: find.byType(Image));
-    expect(images.evaluate().length, greaterThan(3));
-    for (final image in tester.widgetList<Image>(images)) {
-      expect(image.image, isA<AssetImage>());
+    for (final draft in ['Test', 'Random', 'Zimmerquux']) {
+      await tester.enterText(field, draft);
+      await tester.pump(const Duration(seconds: 1));
+      expect(strip, findsNothing);
+      expect(find.byKey(const Key('online-gifs')), findsNothing);
     }
-    expect(
-      tester.getBottomLeft(strip).dy,
-      lessThanOrEqualTo(tester.getTopLeft(field).dy),
-    );
-    await tester.enterText(field, 'Random');
-    await tester.pump();
-    stale();
-    await tester.pump();
-    expect(find.byKey(const Key('send-suggested-sticker')), findsNothing);
-    expect(find.byKey(const Key('suggest-dice')).hitTestable(), findsOneWidget);
-    await tester.drag(strip, const Offset(-240, 0));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('suggest-dice')).hitTestable(), findsNothing);
-    await tester.enterText(field, 'Zimmerquux');
-    await tester.pump();
-    expect(images, findsWidgets);
     await tester.enterText(field, '');
     await tester.pumpAndSettle();
     expect(strip, findsNothing);
@@ -796,7 +798,7 @@ void main() {
     expect(client.sentName, 'A-wave.gif');
     await tester.enterText(field, 'another private draft');
     await tester.pump();
-    expect(images, findsWidgets);
+    expect(strip, findsNothing);
     expect(media.searches, 1);
     expect(media.downloads, 1);
     settings.setMediaSuggestions(false);
@@ -824,8 +826,9 @@ void main() {
       final field = find.byKey(const Key('message-composer-room-1'));
       await tester.enterText(field, 'Test');
       await tester.pump();
-      final lab = find.byKey(const Key('suggest-lab'));
+      final lab = find.byKey(const Key('local-sticker-lab'));
       final send = find.byKey(const Key('send-suggested-sticker'));
+      await _chooseComposerAction(tester, 'Local stickers');
       await tester.tap(lab);
       await tester.pumpAndSettle();
       expect(send, findsOneWidget);
@@ -833,6 +836,7 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(client.sentName, isNull);
+      await _chooseComposerAction(tester, 'Local stickers');
       await tester.tap(lab);
       await tester.pumpAndSettle();
       await tester.tap(send);
@@ -844,7 +848,8 @@ void main() {
       client.sentName = null;
       await tester.enterText(field, 'Random');
       await tester.pump();
-      await tester.tap(find.byKey(const Key('suggest-dice')));
+      await _chooseComposerAction(tester, 'Local stickers');
+      await tester.tap(find.byKey(const Key('local-sticker-dice')));
       await tester.pumpAndSettle();
       client.room = 'room-2';
       updates.add(client.current);
@@ -859,7 +864,7 @@ void main() {
   );
 
   testWidgets(
-    'manual provider throttling leaves offline recommendations usable',
+    'manual provider throttling does not create fallback suggestions',
     (tester) async {
       final settings = AppearanceSettings()..mediaSuggestions = true;
       addTearDown(settings.dispose);
@@ -887,7 +892,7 @@ void main() {
         'Random',
       );
       await tester.pump(const Duration(seconds: 5));
-      expect(find.byKey(const Key('suggest-dice')), findsOneWidget);
+      expect(find.byKey(const Key('online-gifs')), findsNothing);
       expect(media.searches, 1);
       expect(media.downloads, 0);
       expect(client.sentName, isNull);

@@ -43,7 +43,6 @@ class OnlineGifStrip extends StatefulWidget {
     required this.controller,
     required this.edits,
     required this.manualPickerOpen,
-    required this.offline,
     required this.onSend,
   });
 
@@ -52,7 +51,6 @@ class OnlineGifStrip extends StatefulWidget {
   final TextEditingController controller;
   final Listenable edits;
   final ValueNotifier<bool> manualPickerOpen;
-  final Widget offline;
   final ValueChanged<Uint8List> onSend;
 
   @override
@@ -240,7 +238,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
 
   @override
   Widget build(BuildContext context) {
-    if (_results.isEmpty) return widget.offline;
+    if (_results.isEmpty) return const SizedBox.shrink();
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [

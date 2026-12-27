@@ -5,6 +5,42 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/gif_suggestions.dart';
 
 void main() {
+  test('metadata must match a subject, not just attribution or filler', () {
+    expect(
+      relevantGifRow('Dancing in the rain', [
+        {'title': 'The cat GIF by GIPHY', 'username': 'rain'},
+      ]),
+      isFalse,
+    );
+    expect(
+      relevantGifRow('Wie schön ist das', [
+        {'title': 'Das ist super'},
+      ]),
+      isFalse,
+    );
+    expect(
+      relevantGifRow('Ein schöner Tag', [
+        {'slug': 'schön-wetter'},
+      ]),
+      isTrue,
+    );
+    expect(
+      relevantGifRow('Happy dancing cats', [
+        {
+          'tags': ['dancing'],
+        },
+      ]),
+      isTrue,
+    );
+    expect(
+      relevantGifRow('Hello 世界', [
+        {'alt_text': '世界'},
+      ]),
+      isTrue,
+    );
+    expect(relevantGifRow('Random', []), isFalse);
+  });
+
   test('bounded phrases preserve language, case and ordinary short edits', () {
     expect(suggestionQuery('a quokka'), 'a quokka');
     expect(

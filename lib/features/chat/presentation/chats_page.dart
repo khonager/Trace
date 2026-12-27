@@ -4,7 +4,6 @@ import 'media_idea_strip.dart';
 import 'online_gif_strip.dart';
 import 'giphy_picker.dart';
 import '../application/gif_suggestions.dart';
-import '../application/media_ideas.dart';
 import 'message_list.dart';
 import 'voice_message_dialog.dart';
 import 'package:trace/features/chat/application/voice_recording.dart';
@@ -150,8 +149,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   bool _attachmentBusy = false;
   late final MediaSearchPort _mediaSearch;
   late final MediaFavoriteStore _mediaFavoriteStore;
-  final _recentPicks = <MediaIdea>[];
-  String? _recentRoom;
   bool _suggestionsEnabled = false;
   GifSuggestions? _online;
   final _userEdits = ValueNotifier<int>(0);
@@ -363,6 +360,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         unawaited(
           _prioritizePicker(() => _showMediaSearch(MediaSearchKind.gif)),
         );
+      case ComposerAction.localStickers:
+        unawaited(_prioritizePicker(_browseLocalStickers));
       case ComposerAction.stickerSearch:
         unawaited(
           _prioritizePicker(() => _showMediaSearch(MediaSearchKind.sticker)),
@@ -1178,18 +1177,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       return null;
     }
     final room = _conversations[_activeConversation].id;
-    final offline = MediaIdeaStrip(
-      key: ValueKey(room),
-      controller: _composerController,
-      recent: room == _recentRoom ? _recentPicks : const [],
-      onPick: (idea) {
-        if (_suggestionsEnabled && _inRoom(room)) {
-          unawaited(_showSticker(room, idea));
-        }
-      },
-    );
     final source = _online;
-    if (source == null) return offline;
+    if (source == null) return null;
     final stickers = AppearanceScope.maybeOf(context)?.onlineStickers ?? false;
     return OnlineGifStrip(
       key: ValueKey((room, source, stickers)),
@@ -1198,7 +1187,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       controller: _composerController,
       edits: _userEdits,
       manualPickerOpen: _manualPickerOpen,
-      offline: offline,
       onSend: (bytes) {
         if (_online != source || !_inRoom(room)) return;
         unawaited(
@@ -1221,14 +1209,23 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       _conversations[_activeConversation].id == room &&
       _locks?.locked(room) != true;
 
-  Future<void> _showSticker(String roomId, MediaIdea idea) async {
+  Future<void> _browseLocalStickers() async {
+    if (_conversations.isEmpty) return;
+    final roomId = _conversations[_activeConversation].id;
     final client = widget.client;
     if (client == null || _attachmentBusy) return;
     final draft = _composerController.value;
+    final idea = await chooseLocalSticker(context);
+    if (!mounted ||
+        idea == null ||
+        !_inRoom(roomId) ||
+        client != widget.client ||
+        _composerController.text != draft.text) {
+      return;
+    }
     if (!await previewSticker(context, idea)) return;
     if (!_inRoom(roomId) ||
         client != widget.client ||
-        !_suggestionsEnabled ||
         _composerController.text != draft.text ||
         _attachmentBusy) {
       return;
@@ -1245,7 +1242,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
           mimeType: 'image/gif',
         ),
       );
-    }, local: idea);
+    });
   }
 
   Future<void> _showStudio() async {
@@ -1330,7 +1327,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     String roomId,
     MediaSearchKind kind,
     Future<({String name, DownloadedMedia media})> Function() load, {
-    MediaIdea? local,
     VoidCallback? onSent,
   }) async {
     final client = widget.client;
@@ -1338,9 +1334,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     setState(() => _attachmentBusy = true);
     try {
       final picked = await load();
-      if (!_inRoom(roomId) ||
-          client != widget.client ||
-          (local != null && !_suggestionsEnabled)) {
+      if (!_inRoom(roomId) || client != widget.client) {
         return;
       }
       await client.sendFile(
@@ -1352,13 +1346,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       );
       if (!mounted || !_inRoom(roomId) || client != widget.client) return;
       onSent?.call();
-      if (_suggestionsEnabled && local != null) {
-        if (_recentRoom != roomId) _recentPicks.clear();
-        _recentRoom = roomId;
-        _recentPicks.remove(local);
-        _recentPicks.insert(0, local);
-        if (_recentPicks.length > 4) _recentPicks.removeLast();
-      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1900,10 +1887,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
             appearance.gifSource.configured
         ? appearance.gifSource
         : null;
-    if (!_suggestionsEnabled ||
-        (_recentRoom != null && _locks?.locked(_recentRoom!) == true)) {
-      _recentPicks.clear();
-    }
     if (_selectedContextId == _groupsContextId &&
         !(AppearanceScope.maybeOf(context)?.separateGroups ?? false)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5095,6 +5078,7 @@ String _composerActionLabel(ComposerAction action) => switch (action) {
   ComposerAction.attachPhoto => 'Attach photo',
   ComposerAction.gifSearch => 'Search GIFs',
   ComposerAction.stickerSearch => 'Search stickers',
+  ComposerAction.localStickers => 'Local stickers',
 };
 
 String _composerActionShortLabel(ComposerAction action) => switch (action) {
@@ -5104,6 +5088,7 @@ String _composerActionShortLabel(ComposerAction action) => switch (action) {
   ComposerAction.attachPhoto => 'Photo',
   ComposerAction.gifSearch => 'GIF',
   ComposerAction.stickerSearch => 'Sticker',
+  ComposerAction.localStickers => 'Local',
 };
 
 IconData _composerActionIcon(ComposerAction action) => switch (action) {
@@ -5113,6 +5098,7 @@ IconData _composerActionIcon(ComposerAction action) => switch (action) {
   ComposerAction.attachPhoto => Icons.photo_library_outlined,
   ComposerAction.gifSearch => Icons.gif_box_outlined,
   ComposerAction.stickerSearch => Icons.emoji_emotions_outlined,
+  ComposerAction.localStickers => Icons.collections_outlined,
 };
 
 typedef _MediaPick = ({

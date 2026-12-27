@@ -66,6 +66,123 @@ String? suggestionQuery(String draft) {
   return query;
 }
 
+// Admit the provider row as a whole before requesting any thumbnails.
+// A partial subject match leaves room for related results in provider order.
+final _terms = RegExp(r'[\p{L}\p{M}]+', unicode: true);
+const _generic = {
+  'an',
+  'of',
+  'to',
+  'by',
+  'it',
+  'is',
+  'on',
+  'or',
+  'in',
+  'at',
+  'do',
+  'we',
+  'my',
+  'me',
+  'so',
+  'as',
+  'am',
+  'du',
+  'es',
+  'im',
+  'zu',
+  'da',
+  'er',
+  'um',
+  'ja',
+  'the',
+  'and',
+  'for',
+  'with',
+  'this',
+  'that',
+  'you',
+  'your',
+  'are',
+  'was',
+  'from',
+  'how',
+  'what',
+  'can',
+  'have',
+  'just',
+  'like',
+  'but',
+  'they',
+  'his',
+  'her',
+  'its',
+  'our',
+  'not',
+  'der',
+  'die',
+  'das',
+  'dem',
+  'den',
+  'des',
+  'ein',
+  'eine',
+  'einen',
+  'einer',
+  'ist',
+  'sind',
+  'und',
+  'oder',
+  'mit',
+  'auf',
+  'wie',
+  'ich',
+  'wir',
+  'ihr',
+  'für',
+  'von',
+  'auch',
+  'nicht',
+  'gif',
+  'gifs',
+  'giphy',
+  'sticker',
+  'stickers',
+  'animated',
+};
+
+Iterable<String> _subjects(String text) => _terms
+    .allMatches(text.toLowerCase().replaceAll('ß', 'ss'))
+    .map((match) => match[0]!)
+    .where((word) => word.length >= 2 && !_generic.contains(word));
+
+bool relevantGifRow(String query, List<dynamic> rows) {
+  final terms = _subjects(query).toSet();
+  if (terms.isEmpty) return false;
+  for (final row in rows.whereType<Map<String, dynamic>>()) {
+    final tags = row['tags'];
+    for (final field in [
+      row['title'],
+      row['alt_text'],
+      row['slug'],
+      if (tags is List) ...tags,
+    ].whereType<String>()) {
+      for (final word in _subjects(field)) {
+        if (terms.contains(word)) return true;
+        if (terms.any(
+          (term) =>
+              term.length >= 4 &&
+              word.length >= 4 &&
+              (word.startsWith(term) || term.startsWith(word)),
+        )) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 typedef GifChoice = ({
   Uri original,
   Uint8List still,
@@ -248,7 +365,7 @@ class GifSuggestions {
         'application/json',
       ).timeout(const Duration(seconds: 6));
       final rows = jsonDecode(utf8.decode(data))['data'] as List;
-      if (rows.length > 5) return const [];
+      if (rows.length > 5 || !relevantGifRow(query, rows)) return const [];
       // Keep provider ordering intact. Fall back as a whole on invalid data.
       return await Future.wait(
         rows.map((item) async {
@@ -268,7 +385,7 @@ class GifSuggestions {
         eagerError: true,
       ).timeout(const Duration(seconds: 6));
     } catch (_) {
-      // Never log a URL, query or provider error. Local suggestions stay usable.
+      // Never log a URL, query or provider error.
       return const [];
     } finally {
       request.close();
