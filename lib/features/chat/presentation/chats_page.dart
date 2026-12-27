@@ -1254,21 +1254,56 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
-    final result = await showModalBottomSheet<MediaSearchResult>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (context) => _MediaSearchSheet(
-        kind: kind,
-        mediaSearch: _mediaSearch,
-        favoriteStore: _mediaFavoriteStore,
-      ),
-    );
-    if (result == null || !_inRoom(roomId) || client != widget.client) return;
-    await _sendPickedMedia(roomId, kind, () async {
-      final media = await _mediaSearch.download(result);
-      return (name: _mediaFileName(result, media.mimeType), media: media);
-    });
+    final draft = _composerController.value;
+    var changed = false;
+    void trackEdits() {
+      if (_composerController.text != draft.text) changed = true;
+    }
+
+    bool current() => _inRoom(roomId) && client == widget.client;
+    bool replaceable() =>
+        current() &&
+        !changed &&
+        draft.text.trim().isNotEmpty &&
+        _pendingAttachments.forRoom(roomId).isEmpty &&
+        _replyToEventId == null;
+    _composerController.addListener(trackEdits);
+    try {
+      final pick = await showModalBottomSheet<_MediaPick>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (context) => _MediaSearchSheet(
+          kind: kind,
+          initialText: draft.text,
+          replaceable: replaceable,
+          mediaSearch: _mediaSearch,
+          favoriteStore: _mediaFavoriteStore,
+        ),
+      );
+      if (!current()) return;
+      if (!changed && draft.selection.isValid) {
+        _composerController.selection = draft.selection;
+      }
+      if (pick == null) return;
+      await _sendPickedMedia(
+        roomId,
+        kind,
+        () async => (
+          name: _mediaFileName(pick.result, pick.media.mimeType),
+          media: pick.media,
+        ),
+        onSent: () {
+          if (!pick.replace || !replaceable()) return;
+          _typingStopTimer?.cancel();
+          unawaited(client.setTyping(roomId, false).catchError((_) {}));
+          _drafts.remove(roomId);
+          _composerController.clear();
+        },
+      );
+    } finally {
+      _composerController.removeListener(trackEdits);
+    }
   }
 
   Future<void> _sendPickedMedia(
@@ -1276,6 +1311,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     MediaSearchKind kind,
     Future<({String name, DownloadedMedia media})> Function() load, {
     MediaIdea? local,
+    VoidCallback? onSent,
   }) async {
     final client = widget.client;
     if (client == null || _attachmentBusy) return;
@@ -1295,6 +1331,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         mimeType: picked.media.mimeType,
       );
       if (!mounted || !_inRoom(roomId) || client != widget.client) return;
+      onSent?.call();
       if (_suggestionsEnabled && local != null) {
         if (_recentRoom != roomId) _recentPicks.clear();
         _recentRoom = roomId;
@@ -4884,7 +4921,24 @@ class _MessageComposerState extends State<_MessageComposer>
                                     Icon(_composerActionIcon(action), size: 20),
                                     const SizedBox(width: 12),
                                     Expanded(
-                                      child: Text(_composerActionLabel(action)),
+                                      child: action == ComposerAction.studio
+                                          ? Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  _composerActionLabel(action),
+                                                ),
+                                                Text(
+                                                  'Animate text · Emoji',
+                                                  style: Theme.of(
+                                                    context,
+                                                  ).textTheme.bodySmall,
+                                                ),
+                                              ],
+                                            )
+                                          : Text(_composerActionLabel(action)),
                                     ),
                                     if (widget.pinnedActions.contains(action))
                                       const Icon(Icons.push_pin, size: 16),
@@ -5033,13 +5087,23 @@ IconData _composerActionIcon(ComposerAction action) => switch (action) {
   ComposerAction.stickerSearch => Icons.emoji_emotions_outlined,
 };
 
+typedef _MediaPick = ({
+  MediaSearchResult result,
+  DownloadedMedia media,
+  bool replace,
+});
+
 class _MediaSearchSheet extends StatefulWidget {
   const _MediaSearchSheet({
     required this.kind,
     required this.mediaSearch,
     required this.favoriteStore,
+    required this.initialText,
+    required this.replaceable,
   });
 
+  final String initialText;
+  final bool Function() replaceable;
   final MediaSearchKind kind;
   final MediaSearchPort mediaSearch;
   final MediaFavoriteStore favoriteStore;
@@ -5056,10 +5120,15 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   String? _error;
   bool _searching = false;
   bool _showFavorites = false;
+  bool _searched = false;
 
   @override
   void initState() {
     super.initState();
+    _queryController.value = TextEditingValue(
+      text: widget.initialText,
+      selection: TextSelection.collapsed(offset: widget.initialText.length),
+    );
     _favoritesLoad = _loadFavorites();
   }
 
@@ -5081,9 +5150,48 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
 
   Future<void> _search() async {
     final query = _queryController.text.trim();
-    if (query.isEmpty || _searching) return;
+    if (query.isEmpty || _searching || !widget.mediaSearch.isConfigured) return;
+    if (widget.initialText.trim().isNotEmpty) {
+      FocusScope.of(context).unfocus();
+      final consent = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('Share this search?'),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Trace will send the text below to the configured search providers, which may include GIPHY and a web search relay. This search is outside chat encryption.',
+              ),
+              const SizedBox(height: 12),
+              Text(query, style: Theme.of(context).textTheme.titleMedium),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Keep editing'),
+            ),
+            FilledButton(
+              key: const Key('confirm-media-search'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Share and search'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          consent != true ||
+          query != _queryController.text.trim()) {
+        return;
+      }
+    }
+    FocusScope.of(context).unfocus();
     setState(() {
       _searching = true;
+      _searched = true;
       _error = null;
       _showFavorites = false;
     });
@@ -5093,11 +5201,104 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         kind: widget.kind,
         safety: MediaSearchSafety.open,
       );
-      if (mounted) setState(() => _results = results);
+      if (mounted && query == _queryController.text.trim()) {
+        setState(() => _results = results);
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = _errorText(error));
+      if (mounted && query == _queryController.text.trim()) {
+        setState(() => _error = _errorText(error));
+      }
     } finally {
       if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _preview(MediaSearchResult result) async {
+    FocusScope.of(context).unfocus();
+    final replace = widget.replaceable();
+    final download = Future.sync(() => widget.mediaSearch.download(result));
+    final media = await showDialog<DownloadedMedia>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(
+          widget.kind == MediaSearchKind.gif
+              ? 'Preview GIF'
+              : 'Preview sticker',
+        ),
+        content: FutureBuilder<DownloadedMedia>(
+          future: download,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final data = snapshot.data;
+            if (data == null) {
+              return const Text(
+                'Could not load this media. Try another result.',
+              );
+            }
+            final video = data.mimeType.startsWith('video/');
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (result.source.toUpperCase() == 'GIPHY') giphyAttribution(),
+                Text(
+                  result.source,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (video) const Text('Video · still preview'),
+                Image(
+                  image: video
+                      ? NetworkImage(result.previewUri.toString())
+                      : TransientGif(data.bytes),
+                  height: 170,
+                  fit: BoxFit.contain,
+                  semanticLabel: result.title,
+                  errorBuilder: (_, _, _) =>
+                      const Text('Preview unavailable. Try another result.'),
+                  frameBuilder: (context, child, frame, _) => Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      child,
+                      const SizedBox(height: 12),
+                      if (replace)
+                        const Text(
+                          'Your draft clears only after a successful send.',
+                          textAlign: TextAlign.center,
+                        ),
+                      FilledButton.icon(
+                        key: const Key('send-reviewed-media'),
+                        onPressed: frame == null
+                            ? null
+                            : () => Navigator.pop(context, data),
+                        icon: const Icon(Icons.send_rounded),
+                        label: Text(
+                          replace ? 'Replace draft and send' : 'Send to chat',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && media != null && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop<_MediaPick>(context, (
+        result: result,
+        media: media,
+        replace: replace,
+      ));
     }
   }
 
@@ -5153,6 +5354,15 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             child: TextField(
               key: Key('media-search-${widget.kind.name}'),
               controller: _queryController,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              onChanged: (_) => setState(() {
+                _results = const [];
+                _searched = false;
+                _error = null;
+                _showFavorites = false;
+              }),
               autofocus: true,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _search(),
@@ -5239,10 +5449,10 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         icon: widget.kind == MediaSearchKind.gif
             ? Icons.gif_box_outlined
             : Icons.emoji_emotions_outlined,
-        title: _queryController.text.trim().isEmpty
-            ? 'Find $label'
-            : 'No results',
-        body: _queryController.text.trim().isEmpty
+        title: !_searched ? 'Find $label' : 'No results',
+        body: widget.initialText.isNotEmpty && !_searched
+            ? 'Edit the search here. Your chat draft stays unchanged.'
+            : !_searched
             ? 'Results combine open-web search with curated media providers.'
             : 'Try a different search.',
       );
@@ -5270,7 +5480,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
           label: '${result.title}, from ${result.source}',
           child: InkWell(
             key: Key('media-search-result-${result.id}'),
-            onTap: () => Navigator.pop(context, result),
+            onTap: () => _preview(result),
             borderRadius: BorderRadius.circular(12),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),

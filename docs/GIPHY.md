@@ -9,6 +9,12 @@ Store each client key in a separate [repository Actions secret](https://github.c
 
 The build checks for duplicate values across these integrations and the manual key. Each app includes only its platform's client configuration. A rebuild is needed after any key change. Client keys can be recovered from a binary. Never use server credentials. The simulator login smoke check uses no provider keys.
 
+## Manual draft replacement
+
+In a chat, choose **Add → Search GIFs** or **Search stickers**. The search box starts with an editable copy of your draft. Opening it and editing it make no search requests. Review the query before choosing **Share and search**. The configured providers may include GIPHY and an open-web relay. Search terms go outside Matrix encryption.
+
+Tap a result to preview it. **Replace draft and send** uploads the selected file and clears the unchanged draft only after the send succeeds. Back, cancel, failed sends and edits made during upload preserve the draft. When a reply or staged attachment is present, **Send to chat** keeps the draft. Manual search works independently of automatic recommendations.
+
 ## GIPHY Studio
 
 Open a chat and select **Add → GIPHY Studio**. The app asks before configuring the SDK. Select **Animate text**, type up to 50 characters or choose **Use draft**, review the text and tap **Share with GIPHY & animate**. Copying a draft into this field does not submit it. The emoji, GIF and sticker tabs open native grids. GIF and sticker searches support creator queries such as `@username`. Selecting a result opens a preview with creator attribution when available. Only **Send to chat** uploads an attachment through the existing Matrix path. The draft remains in the composer. There is no Clips or audio mode.

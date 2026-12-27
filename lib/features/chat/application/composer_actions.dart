@@ -3,10 +3,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 enum ComposerAction {
   attachFile,
   attachPhoto,
+  studio,
   voiceMessage,
   gifSearch,
   stickerSearch,
-  studio,
 }
 
 abstract interface class ComposerActionPinStore {

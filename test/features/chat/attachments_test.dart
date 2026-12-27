@@ -62,7 +62,112 @@ class _FakeStudio extends GiphyStudio {
   });
 }
 
+final _testGif = base64Decode(
+  'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
+);
+
+Future<void> _openPreview(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('media-search-result-wave')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 300)),
+  );
+  await tester.pumpAndSettle();
+  expect(find.byKey(const Key('send-reviewed-media')), findsOneWidget);
+}
+
+Future<void> _sendPreview(WidgetTester tester) async {
+  await tester.tap(find.byKey(const Key('send-reviewed-media')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  for (final sticker in [false, true]) {
+    testWidgets(
+      'manual ${sticker ? 'sticker' : 'GIF'} reviews a separate draft copy and only replaces after success',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final client = _AttachmentClient();
+        final search = _FakeMediaSearch();
+        final settings = AppearanceSettings();
+        addTearDown(settings.dispose);
+        await _openChat(
+          tester,
+          client: client,
+          picker: () async => null,
+          settings: settings,
+          mediaSearch: search,
+        );
+        final field = find.byKey(const Key('message-composer-room-1'));
+        final controller = tester.widget<TextField>(field).controller!;
+        final label = sticker ? 'Search stickers' : 'Search GIFs';
+        final query = find.byKey(
+          Key(sticker ? 'media-search-sticker' : 'media-search-gif'),
+        );
+        final draft = sticker ? 'Random' : 'Test';
+        final edited = sticker ? 'Test' : 'Random';
+        await tester.enterText(field, draft);
+        controller.selection = const TextSelection.collapsed(offset: 2);
+        await tester.pump();
+        await _chooseComposerAction(tester, label);
+        expect(tester.widget<TextField>(query).controller!.text, draft);
+        expect(search.searches, 0);
+        await tester.enterText(query, edited);
+        expect(controller.text, draft);
+        await tester.tap(find.byKey(const Key('media-search-submit')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('outside chat encryption'), findsOneWidget);
+        expect(search.searches, 0);
+        await tester.tap(find.text('Keep editing'));
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(controller.text, draft);
+        expect(controller.selection.baseOffset, 2);
+        expect(search.searches, 0);
+        Future<void> review() async {
+          await _chooseComposerAction(tester, label);
+          expect(tester.widget<TextField>(query).controller!.text, draft);
+          await tester.enterText(query, edited);
+          await tester.tap(find.byKey(const Key('media-search-submit')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('confirm-media-search')));
+          await tester.pumpAndSettle();
+          expect(search.query, edited);
+          await _openPreview(tester);
+          expect(find.text('Replace draft and send'), findsOneWidget);
+          expect(client.sentName, isNull);
+        }
+
+        await review();
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(controller.text, draft);
+        expect(controller.selection.baseOffset, 2);
+        await review();
+        client.failSend = true;
+        await _sendPreview(tester);
+        expect(client.sentName, isNull);
+        expect(controller.text, draft);
+        expect(controller.selection.baseOffset, 2);
+        client.failSend = false;
+        await review();
+        client.pendingSend = Completer<void>();
+        await _sendPreview(tester);
+        expect(controller.text, draft);
+        if (sticker) {
+          await tester.enterText(field, 'New draft');
+        }
+        client.pendingSend!.complete();
+        await tester.pumpAndSettle();
+        expect(client.sentName, sticker ? 'sticker-A-wave.gif' : 'A-wave.gif');
+        expect(controller.text, sticker ? 'New draft' : '');
+      },
+    );
+  }
   testWidgets(
     'Studio asks before opening and sharing, previews before sending',
     (tester) async {
@@ -86,7 +191,11 @@ void main() {
       );
       final field = find.byKey(const Key('message-composer-room-1'));
       await tester.enterText(field, 'Hello fixture');
-      await _chooseComposerAction(tester, 'GIPHY Studio');
+      await tester.tap(find.byTooltip('Add'));
+      await tester.pumpAndSettle();
+      expect(find.text('Animate text · Emoji').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('GIPHY Studio'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('analytics'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
@@ -476,6 +585,9 @@ void main() {
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
     await tester.pumpAndSettle();
+    expect(manual.searches, 0);
+    await tester.tap(find.byKey(const Key('confirm-media-search')));
+    await tester.pumpAndSettle();
     expect(manual.searches, 1);
     expect(manual.query, 'waves');
     await tester.pump(const Duration(seconds: 7));
@@ -560,8 +672,9 @@ void main() {
     expect(media.query, 'waves');
     expect(media.downloads, 0);
     expect(client.sentName, isNull);
-    await tester.tap(find.byKey(const Key('media-search-result-wave')));
-    await tester.pumpAndSettle();
+    await _openPreview(tester);
+    expect(client.sentName, isNull);
+    await _sendPreview(tester);
     expect(media.downloads, 1);
     expect(client.sentName, 'A-wave.gif');
     await tester.enterText(field, 'another private draft');
@@ -681,14 +794,15 @@ void main() {
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('media-search-result-wave')));
-    await tester.pumpAndSettle();
+    await _openPreview(tester);
+    expect(client.sentName, isNull);
+    await _sendPreview(tester);
 
     expect(mediaSearch.query, 'waves');
     expect(mediaSearch.safety, MediaSearchSafety.open);
     expect(client.sentName, 'A-wave.gif');
     expect(client.sentMimeType, 'image/gif');
-    expect(client.sentBytes, Uint8List.fromList([71, 73, 70]));
+    expect(client.sentBytes, _testGif);
   });
 
   testWidgets('favorites a GIF and shows it in the favorites view', (
@@ -764,7 +878,7 @@ void main() {
       KeyboardInsertedContent(
         mimeType: 'image/gif',
         uri: 'content://keyboard/selected-gif',
-        data: Uint8List.fromList([71, 73, 70]),
+        data: _testGif,
       ),
     );
     await tester.pumpAndSettle();
@@ -775,7 +889,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.sentName, endsWith('.gif'));
     expect(client.sentMimeType, 'image/gif');
-    expect(client.sentBytes, Uint8List.fromList([71, 73, 70]));
+    expect(client.sentBytes, _testGif);
     expect(find.byType(InputChip), findsNothing);
   });
 }
@@ -894,14 +1008,13 @@ final class _FakeMediaSearch implements MediaSearchPort {
   @override
   Future<DownloadedMedia> download(MediaSearchResult result) async {
     downloads++;
-    return DownloadedMedia(
-      bytes: Uint8List.fromList([71, 73, 70]),
-      mimeType: 'image/gif',
-    );
+    return DownloadedMedia(bytes: _testGif, mimeType: 'image/gif');
   }
 }
 
 final class _AttachmentClient implements MatrixClientPort {
+  Completer<void>? pendingSend;
+  bool failSend = false;
   String room = 'room-1';
   Stream<MatrixClientSnapshot> updates = const Stream.empty();
   String? sentName;
@@ -950,6 +1063,8 @@ final class _AttachmentClient implements MatrixClientPort {
     required Uint8List bytes,
     required String mimeType,
   }) async {
+    if (failSend) throw Exception('Synthetic upload failed');
+    await pendingSend?.future;
     sentName = name;
     sentMimeType = mimeType;
     sentBytes = bytes;
