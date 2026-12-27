@@ -60,7 +60,9 @@ Future<void> main() async {
 
     stage = 'encrypted pickles';
     final random = Random.secure();
-    final key = Uint8List.fromList(List.generate(32, (_) => random.nextInt(256)));
+    final key = Uint8List.fromList(
+      List.generate(32, (_) => random.nextInt(256)),
+    );
     final restored = crypto.Account.fromPickleEncrypted(
       pickle: alice.toPickleEncrypted(key),
       pickleKey: key,
@@ -109,7 +111,9 @@ Future<void> main() async {
     require(controller.snapshot.account == null, 'Unexpected account');
     runTraceApp(controller);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      marker.writeAsStringSync('PASS: native crypto, Olm, Megolm, encrypted pickles, secure storage, manual media mock and app composition');
+      marker.writeAsStringSync(
+        'PASS: native crypto, Olm, Megolm, encrypted pickles, secure storage, manual media mock and app composition',
+      );
     });
   } catch (error) {
     // All values are synthetic. Record only the stage and exception type.

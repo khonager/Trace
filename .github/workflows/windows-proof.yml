@@ -23,12 +23,18 @@ jobs:
           flutter-version: '3.41.9'
           cache: false
       - name: Generate provisional Windows runner
-        run: flutter create --platforms=windows --project-name=trace --org de.khonager --no-pub .
+        run: |
+          flutter create --platforms=windows --project-name=trace --org de.khonager --no-pub .
+          if ((Test-Path 'test/widget_test.dart') -and !(git ls-files -- test/widget_test.dart)) {
+            Remove-Item 'test/widget_test.dart'
+          }
       - run: flutter pub get
       - name: Format and check platform adaptations
         run: |
           dart format tool/windows_probe.dart lib/infrastructure/matrix/matrix_native_library_io.dart lib/infrastructure/matrix/matrix_database_factory_io.dart
+          git diff -- tool/windows_probe.dart
           flutter analyze
+      - run: flutter test
       - name: Build native probe
         run: flutter build windows --release --target=tool/windows_probe.dart
       - name: Native Windows crypto and GUI proof
