@@ -272,6 +272,40 @@ void main() {
     },
   );
 
+  for (final key in ['', 'manual']) {
+    testWidgets(
+      'missing or duplicate suggestion key shows offline state (${key.isEmpty ? 'missing' : 'duplicate'})',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final appearance =
+            AppearanceSettings(
+                gifSource: GifSuggestions(key: key, manualKey: 'manual'),
+              )
+              ..setMediaSuggestions(true)
+              ..setOnlineGifs(true);
+        addTearDown(appearance.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SettingsPage(
+                controller: controller,
+                appearance: appearance,
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byKey(const Key('appearance-settings')));
+        await tester.pumpAndSettle();
+        expect(appearance.onlineGifs, isFalse);
+        expect(find.byKey(const Key('online-gifs-switch')), findsNothing);
+        expect(
+          find.byKey(const Key('offline-only-suggestions')),
+          findsOneWidget,
+        );
+      },
+    );
+  }
+
   testWidgets('appearance sliders and switches update on the current page', (
     tester,
   ) async {

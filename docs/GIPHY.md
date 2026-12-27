@@ -27,7 +27,7 @@ The [iOS](https://github.com/Giphy/giphy-ios-sdk/blob/2.4.0/Docs.md#data-collect
 
 ## Optional online GIF suggestions
 
-Android builds without a dedicated key offer offline suggestions only. The manual picker uses its own configuration and request path. A separate key protects its GIPHY key allowance but cannot prevent provider outages or broader provider restrictions.
+[GIPHY requires a separate key per platform and section](https://developers.giphy.com/docs/api/). Automatic composer suggestions and manual search are different sections, even though both use Search. A shared key leaves automatic search disabled. Settings → Appearance shows **Offline suggestions only** when suggestions are enabled without a dedicated key. Opening a manual picker cancels pending automatic searches and returning does not resubmit the draft. The manual picker uses its own configuration and request path. A separate key protects its GIPHY key allowance but cannot prevent provider outages or broader provider restrictions.
 
 ### Enable an Android test build
 

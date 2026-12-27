@@ -756,6 +756,15 @@ class _AppearanceCard extends StatelessWidget {
             value: settings.mediaSuggestions,
             onChanged: settings.setMediaSuggestions,
           ),
+          if (settings.mediaSuggestions && !settings.gifSource.configured)
+            const ListTile(
+              key: Key('offline-only-suggestions'),
+              leading: Icon(Icons.cloud_off_outlined),
+              title: Text('Offline suggestions only'),
+              subtitle: Text(
+                'This build has no dedicated GIPHY search key for suggestions. Use + in chat to search for GIFs and stickers manually.',
+              ),
+            ),
           if (settings.mediaSuggestions && settings.gifSource.configured)
             SwitchListTile(
               key: const Key('online-gifs-switch'),

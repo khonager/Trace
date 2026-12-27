@@ -20,6 +20,14 @@ import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart';
 
+class _ObservedSuggestions extends GifSuggestions {
+  _ObservedSuggestions(http.Client Function() client)
+    : super(client: client, key: 'dedicated', manualKey: 'manual');
+  GifRequest? lastRequest;
+  @override
+  GifRequest request() => lastRequest = super.request();
+}
+
 class _FakeStudio extends GiphyStudio {
   _FakeStudio(this.bytes);
   final Uint8List bytes;
@@ -535,6 +543,64 @@ void main() {
       await tester.enterText(field, '');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('online-gifs')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'opening a manual picker cancels active suggestions without replaying the draft',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final delayed = Completer<http.Response>();
+      final terms = <String?>[];
+      final source = _ObservedSuggestions(
+        () => MockClient((r) async {
+          terms.add(r.url.queryParameters['q']);
+          return delayed.future;
+        }),
+      );
+      final settings = AppearanceSettings(gifSource: source)
+        ..setMediaSuggestions(true)
+        ..setOnlineGifs(true);
+      addTearDown(settings.dispose);
+      final manual = _FakeMediaSearch();
+      await _openChat(
+        tester,
+        client: _AttachmentClient(),
+        picker: () async => null,
+        mediaSearch: manual,
+        settings: settings,
+      );
+      final field = find.byKey(const Key('message-composer-room-1'));
+      await tester.enterText(field, 'Test');
+      await tester.pump(const Duration(seconds: 1));
+      expect(terms, ['Test']);
+      expect(source.lastRequest!.closed, isFalse);
+      await _chooseComposerAction(tester, 'Search stickers');
+      expect(source.lastRequest!.closed, isTrue);
+      delayed.complete(
+        http.Response(
+          '{"data":[]}',
+          200,
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const Key('media-search-sticker')),
+        'Random',
+      );
+      await tester.tap(find.byKey(const Key('media-search-submit')));
+      await tester.pumpAndSettle();
+      expect(manual.searches, 0);
+      await tester.tap(find.byKey(const Key('confirm-media-search')));
+      await tester.pumpAndSettle();
+      expect(manual.query, 'Random');
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 7));
+      expect(terms, ['Test']);
+      expect(tester.widget<TextField>(field).controller!.text, 'Test');
     },
   );
 

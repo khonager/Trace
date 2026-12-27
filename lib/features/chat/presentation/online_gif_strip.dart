@@ -41,6 +41,7 @@ class OnlineGifStrip extends StatefulWidget {
     required this.source,
     required this.controller,
     required this.edits,
+    required this.manualPickerOpen,
     required this.offline,
     required this.onSend,
   });
@@ -48,6 +49,7 @@ class OnlineGifStrip extends StatefulWidget {
   final GifSuggestions source;
   final TextEditingController controller;
   final Listenable edits;
+  final ValueNotifier<bool> manualPickerOpen;
   final Widget offline;
   final ValueChanged<Uint8List> onSend;
 
@@ -68,6 +70,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.edits.addListener(_edited);
+    widget.manualPickerOpen.addListener(_invalidate);
     widget.controller.addListener(_invalidate);
   }
 
@@ -88,6 +91,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   @override
   void dispose() {
     widget.edits.removeListener(_edited);
+    widget.manualPickerOpen.removeListener(_invalidate);
     widget.controller.removeListener(_invalidate);
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
@@ -98,6 +102,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   bool _visible(int generation) =>
       mounted &&
       generation == _generation &&
+      !widget.manualPickerOpen.value &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
       ModalRoute.of(context)?.isCurrent == true &&
       TickerMode.valuesOf(context).enabled;
@@ -105,6 +110,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   // The edit signal comes from the text field, never from restored drafts,
   // switching rooms, opening settings or rebuilding the chat.
   void _edited() {
+    if (widget.manualPickerOpen.value) return;
     _timer?.cancel();
     final generation = _generation;
     _timer = Timer(const Duration(milliseconds: 900), () async {

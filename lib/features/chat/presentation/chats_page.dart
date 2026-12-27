@@ -155,6 +155,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   bool _suggestionsEnabled = false;
   GifSuggestions? _online;
   final _userEdits = ValueNotifier<int>(0);
+  final _manualPickerOpen = ValueNotifier<bool>(false);
   late final ComposerActionPinStore _composerActionPinStore;
   List<ComposerAction> _pinnedComposerActions = const [];
   double _transitionTravel = 1;
@@ -338,6 +339,16 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
   }
 
+  Future<void> _prioritizePicker(AsyncCallback open) async {
+    if (_manualPickerOpen.value) return;
+    _manualPickerOpen.value = true;
+    try {
+      await open();
+    } finally {
+      if (mounted) _manualPickerOpen.value = false;
+    }
+  }
+
   void _runComposerAction(ComposerAction action) {
     switch (action) {
       case ComposerAction.voiceMessage:
@@ -347,11 +358,15 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       case ComposerAction.attachPhoto:
         unawaited(_sendAttachment(photo: true));
       case ComposerAction.studio:
-        unawaited(_showStudio());
+        unawaited(_prioritizePicker(_showStudio));
       case ComposerAction.gifSearch:
-        unawaited(_showMediaSearch(MediaSearchKind.gif));
+        unawaited(
+          _prioritizePicker(() => _showMediaSearch(MediaSearchKind.gif)),
+        );
       case ComposerAction.stickerSearch:
-        unawaited(_showMediaSearch(MediaSearchKind.sticker));
+        unawaited(
+          _prioritizePicker(() => _showMediaSearch(MediaSearchKind.sticker)),
+        );
     }
   }
 
@@ -396,6 +411,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _mobileRailCollapse.dispose();
     _overviewScrollController.dispose();
     _userEdits.dispose();
+    _manualPickerOpen.dispose();
     _composerController.dispose();
     super.dispose();
   }
@@ -1179,6 +1195,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       source: source,
       controller: _composerController,
       edits: _userEdits,
+      manualPickerOpen: _manualPickerOpen,
       offline: offline,
       onSend: (bytes) {
         if (_online != source || !_inRoom(room)) return;
