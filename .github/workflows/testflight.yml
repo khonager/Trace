@@ -91,8 +91,16 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - name: Prepare Rust for Matrix encryption
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - name: Prepare build-time configuration
+        env:
+          TRACE_GIPHY_API_KEY: ${{ secrets.TRACE_GIPHY_API_KEY }}
+          TRACE_GIPHY_SUGGESTIONS_IOS_KEY: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          SUGGESTIONS_REUSED: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY == secrets.TRACE_GIPHY_SDK_ANDROID_KEY || secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
+          TRACE_GIPHY_SDK_IOS_KEY: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY }}
+          SDK_REUSED: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY == secrets.TRACE_GIPHY_SDK_ANDROID_KEY || secrets.TRACE_GIPHY_SDK_IOS_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
+        run: python3 scripts/media-defines.py IOS
       - name: Compile device release
-        run: flutter build ios --release --no-codesign --no-tree-shake-icons
+        run: flutter build ios --dart-define-from-file=.github-build-defines.json --release --no-codesign --no-tree-shake-icons
       - name: Check release bundle ID and SDK
         run: |
           plist=build/ios/iphoneos/Runner.app/Info.plist
@@ -148,7 +156,7 @@ jobs:
 
       - name: Archive and export signed Runner
         run: |
-          flutter build ipa --release --no-tree-shake-icons \
+          flutter build ipa --dart-define-from-file=.github-build-defines.json --release --no-tree-shake-icons \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" \
             --export-options-plist="$HOME/export_options.plist"
 

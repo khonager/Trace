@@ -102,19 +102,10 @@ jobs:
           TRACE_MEDIA_SEARCH_ENDPOINT: ${{ vars.TRACE_MEDIA_SEARCH_ENDPOINT }}
           TRACE_GIPHY_API_KEY: ${{ secrets.TRACE_GIPHY_API_KEY }}
           TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
-        run: |
-          if [[ -z "$TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY" || "$TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY" == "$TRACE_GIPHY_API_KEY" ]]; then
-            echo "Online suggestions unavailable. No dedicated Android key."
-            unset TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY
-          fi
-          jq -n \
-            --arg endpoint "$TRACE_MEDIA_SEARCH_ENDPOINT" \
-            --arg giphy "$TRACE_GIPHY_API_KEY" \
-            '{
-              TRACE_MEDIA_SEARCH_ENDPOINT: $endpoint,
-              TRACE_GIPHY_API_KEY: $giphy,
-              TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY: (env.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY // "")
-            }' > .github-build-defines.json
+          SUGGESTIONS_REUSED: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY == secrets.TRACE_GIPHY_SDK_IOS_KEY || secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          TRACE_GIPHY_SDK_ANDROID_KEY: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY }}
+          SDK_REUSED: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY == secrets.TRACE_GIPHY_SDK_IOS_KEY || secrets.TRACE_GIPHY_SDK_ANDROID_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+        run: python3 scripts/media-defines.py ANDROID
 
       - name: Configure Android signing
         id: signing
