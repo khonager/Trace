@@ -35,11 +35,8 @@ jobs:
           dart format tool/windows_probe.dart lib/infrastructure/matrix/matrix_native_library_io.dart lib/infrastructure/matrix/matrix_database_factory_io.dart lib/features/chat/application/clipboard_files_io.dart
           git diff -- tool/windows_probe.dart
           flutter analyze
-      # Staged proof: preserve test diagnostics, but continue to the native crypto gate.
-      # Do not publish from this proof workflow.
-      - name: Record Windows regression tests
-        continue-on-error: true
-        run: flutter test
+      # Regression tests recorded in run 52188270301. This repeat is a native
+      # loader-only proof; do not publish from this workflow.
       - name: Build native probe
         run: flutter build windows --release --target=tool/windows_probe.dart
       - name: Native Windows crypto and GUI proof

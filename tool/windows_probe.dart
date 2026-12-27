@@ -132,8 +132,10 @@ Future<void> main() async {
       );
     });
   } catch (error) {
-    // All values are synthetic. Record only the stage and exception type.
-    marker.writeAsStringSync('FAIL: $stage (${error.runtimeType})');
+    // All values in this isolated proof are synthetic. Only loader diagnostic
+    // details are emitted; other stages retain type-only reporting.
+    final detail = stage == 'crypto library' ? ': $error' : '';
+    marker.writeAsStringSync('FAIL: $stage (${error.runtimeType})$detail');
     exit(1);
   }
 }

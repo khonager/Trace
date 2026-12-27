@@ -7,7 +7,8 @@ String get matrixCryptoLibraryPath {
   }
   if (Platform.isWindows) {
     final executableDirectory = File(Platform.resolvedExecutable).parent.path;
-    return '$executableDirectory${Platform.pathSeparator}';
+    // FRB resolves this as a URI; drive-letter paths are not URI paths.
+    return Directory(executableDirectory).uri.toString();
   }
   return './';
 }
