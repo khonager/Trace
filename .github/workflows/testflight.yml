@@ -4,6 +4,7 @@ on:
     branches: [unstable]
     paths:
       - 'ios/**'
+      - 'lib/features/chat/presentation/giphy_picker.dart'
       - 'scripts/check-ios-login.swift'
       - 'lib/infrastructure/matrix/matrix_database_factory_io.dart'
       - '.github/workflows/testflight.yml'

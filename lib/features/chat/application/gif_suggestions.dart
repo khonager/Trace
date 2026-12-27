@@ -57,9 +57,12 @@ class GifSuggestions {
   GifSuggestions({
     required String key,
     required String manualKey,
+    String sdkKey = '',
     http.Client Function()? client,
     DateTime Function()? clock,
-  }) : _key = key.trim() == manualKey.trim() ? '' : key.trim(),
+  }) : _key = key.trim() == manualKey.trim() || key.trim() == sdkKey.trim()
+           ? ''
+           : key.trim(),
        _client = client ?? http.Client.new,
        _clock = clock ?? DateTime.now;
 
@@ -76,6 +79,9 @@ class GifSuggestions {
             _ => '',
           },
     manualKey: const String.fromEnvironment('TRACE_GIPHY_API_KEY'),
+    sdkKey: defaultTargetPlatform == TargetPlatform.iOS
+        ? const String.fromEnvironment('TRACE_GIPHY_SDK_IOS_KEY')
+        : const String.fromEnvironment('TRACE_GIPHY_SDK_ANDROID_KEY'),
   );
 
   final String _key;

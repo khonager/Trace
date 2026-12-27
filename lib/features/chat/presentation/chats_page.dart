@@ -2,6 +2,7 @@ import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'audio_message.dart';
 import 'media_idea_strip.dart';
 import 'online_gif_strip.dart';
+import 'giphy_picker.dart';
 import '../application/gif_suggestions.dart';
 import '../application/media_ideas.dart';
 import 'message_list.dart';
@@ -255,7 +256,14 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   Future<void> _loadPinnedComposerActions() async {
     try {
       final actions = await _composerActionPinStore.load();
-      if (mounted) setState(() => _pinnedComposerActions = actions);
+      if (mounted) {
+        final studio = StudioScope.of(context).available;
+        setState(
+          () => _pinnedComposerActions = actions
+              .where((a) => studio || a != ComposerAction.studio)
+              .toList(),
+        );
+      }
     } catch (_) {
       // Pin persistence is a convenience; the composer remains usable if the
       // platform preference store is temporarily unavailable.
@@ -338,6 +346,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         unawaited(_sendAttachment());
       case ComposerAction.attachPhoto:
         unawaited(_sendAttachment(photo: true));
+      case ComposerAction.studio:
+        unawaited(_showStudio());
       case ComposerAction.gifSearch:
         unawaited(_showMediaSearch(MediaSearchKind.gif));
       case ComposerAction.stickerSearch:
@@ -1217,6 +1227,27 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         ),
       );
     }, local: idea);
+  }
+
+  Future<void> _showStudio() async {
+    final client = widget.client;
+    if (client == null || _attachmentBusy || _conversations.isEmpty) return;
+    final room = _conversations[_activeConversation].id;
+    final draft = _composerController.text;
+    bool active() =>
+        _inRoom(room) &&
+        client == widget.client &&
+        draft == _composerController.text;
+    final result = await openStudio(context, draft, active);
+    if (result == null || !active()) return;
+    await _sendPickedMedia(
+      room,
+      result.sticker ? MediaSearchKind.sticker : MediaSearchKind.gif,
+      () async => (
+        name: 'giphy.gif',
+        media: DownloadedMedia(bytes: result.bytes, mimeType: 'image/gif'),
+      ),
+    );
   }
 
   Future<void> _showMediaSearch(MediaSearchKind kind) async {
@@ -4831,6 +4862,11 @@ class _MessageComposerState extends State<_MessageComposer>
                     enabled: !widget.attachmentBusy,
                     onSelected: _runComposerAction,
                     itemBuilder: (context) => ComposerAction.values
+                        .where(
+                          (action) =>
+                              action != ComposerAction.studio ||
+                              StudioScope.of(this.context).available,
+                        )
                         .map(
                           (action) => PopupMenuItem<ComposerAction>(
                             key: Key('composer-action-menu-${action.name}'),
@@ -4971,6 +5007,7 @@ class _MessageComposerState extends State<_MessageComposer>
 }
 
 String _composerActionLabel(ComposerAction action) => switch (action) {
+  ComposerAction.studio => 'GIPHY Studio',
   ComposerAction.voiceMessage => 'Record voice message',
   ComposerAction.attachFile => 'Attach file',
   ComposerAction.attachPhoto => 'Attach photo',
@@ -4979,6 +5016,7 @@ String _composerActionLabel(ComposerAction action) => switch (action) {
 };
 
 String _composerActionShortLabel(ComposerAction action) => switch (action) {
+  ComposerAction.studio => 'Studio',
   ComposerAction.voiceMessage => 'Voice',
   ComposerAction.attachFile => 'File',
   ComposerAction.attachPhoto => 'Photo',
@@ -4987,6 +5025,7 @@ String _composerActionShortLabel(ComposerAction action) => switch (action) {
 };
 
 IconData _composerActionIcon(ComposerAction action) => switch (action) {
+  ComposerAction.studio => Icons.auto_awesome_outlined,
   ComposerAction.voiceMessage => Icons.mic_outlined,
   ComposerAction.attachFile => Icons.attach_file,
   ComposerAction.attachPhoto => Icons.photo_library_outlined,

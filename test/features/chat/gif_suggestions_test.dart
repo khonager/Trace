@@ -60,6 +60,14 @@ void main() {
           );
         }),
       );
+      expect(
+        GifSuggestions(
+          key: 'same',
+          sdkKey: ' same ',
+          manualKey: 'manual',
+        ).configured,
+        isFalse,
+      );
       for (final key in ['', ' manual ']) {
         expect(create(key).configured, isFalse);
       }

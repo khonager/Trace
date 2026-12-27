@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:giphy_flutter_sdk/dto/giphy_content_request.dart';
+import 'package:trace/features/chat/presentation/giphy_picker.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -18,7 +20,121 @@ import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart';
 
+class _FakeStudio extends GiphyStudio {
+  _FakeStudio(this.bytes);
+  final Uint8List bytes;
+  int starts = 0;
+  int downloads = 0;
+  final requests = <GiphyContentRequest>{};
+  @override
+  bool get available => true;
+  @override
+  Future<void> initialize() async {
+    starts++;
+  }
+
+  @override
+  Widget grid(
+    BuildContext context,
+    GiphyContentRequest request,
+    ValueChanged<StudioMedia> onPick,
+  ) {
+    requests.add(request);
+    return Center(
+      child: TextButton(
+        onPressed: () => onPick((
+          url: 'https://media.giphy.com/fixture.gif',
+          creator: 'fixture',
+        )),
+        child: const Text('Select fixture'),
+      ),
+    );
+  }
+
+  @override
+  http.Client client() => MockClient((r) async {
+    downloads++;
+    return http.Response.bytes(
+      bytes,
+      200,
+      headers: {'content-type': 'image/gif'},
+    );
+  });
+}
+
 void main() {
+  testWidgets(
+    'Studio asks before opening and sharing, previews before sending',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final fixture = await rootBundle.load('assets/sparks/lab.gif');
+      final studio = _FakeStudio(
+        fixture.buffer.asUint8List(
+          fixture.offsetInBytes,
+          fixture.lengthInBytes,
+        ),
+      );
+      final client = _AttachmentClient();
+      final manual = _FakeMediaSearch();
+      await _openChat(
+        tester,
+        client: client,
+        picker: () async => null,
+        settings: AppearanceSettings(),
+        studio: studio,
+        mediaSearch: manual,
+      );
+      final field = find.byKey(const Key('message-composer-room-1'));
+      await tester.enterText(field, 'Hello fixture');
+      await _chooseComposerAction(tester, 'GIPHY Studio');
+      expect(find.textContaining('analytics'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(studio.starts, 0);
+      await _chooseComposerAction(tester, 'GIPHY Studio');
+      await tester.tap(find.text('Open GIPHY'));
+      await tester.pumpAndSettle();
+      expect(studio.starts, 1);
+      final query = find.byKey(const Key('studio-query'));
+      expect(tester.widget<TextField>(query).controller!.text, isEmpty);
+      await tester.tap(find.text('Use draft'));
+      await tester.pump();
+      expect(tester.widget<TextField>(query).controller!.text, 'Hello fixture');
+      expect(studio.requests, isEmpty);
+      await tester.tap(find.text('Share with GIPHY & animate'));
+      await tester.pumpAndSettle();
+      expect(
+        studio.requests.single.requestType,
+        GiphyContentRequestType.animate,
+      );
+      expect(studio.requests.single.searchQuery, 'Hello fixture');
+      expect(studio.downloads, 0);
+      await tester.tap(find.text('Emoji'));
+      await tester.pumpAndSettle();
+      expect(studio.requests.last.requestType, GiphyContentRequestType.emoji);
+      expect(studio.requests.last.searchQuery, isNull);
+      for (final send in [false, true]) {
+        await tester.tap(find.text('Select fixture'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 400)),
+        );
+        await tester.pump();
+        expect(client.sentName, isNull);
+        expect(find.text('@fixture'), findsOneWidget);
+        await tester.tap(find.text(send ? 'Send to chat' : 'Cancel'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 550));
+        await tester.pump(const Duration(milliseconds: 550));
+      }
+      expect(client.sentName, 'sticker-giphy.gif');
+      expect(client.sentBytes, studio.bytes);
+      expect(tester.widget<TextField>(field).controller!.text, 'Hello fixture');
+      expect(manual.searches, 0);
+      expect(manual.downloads, 0);
+    },
+  );
   testWidgets('Ctrl+V stages an image and removing it never sends it', (
     tester,
   ) async {
@@ -679,6 +795,7 @@ Future<void> _openChat(
   ComposerActionPinStore? pinStore,
   MediaSearchPort? mediaSearch,
   MediaFavoriteStore? favoriteStore,
+  GiphyStudio? studio,
   AppearanceSettings? settings,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -688,18 +805,21 @@ Future<void> _openChat(
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: ThemeData(splashFactory: InkRipple.splashFactory),
-      home: Scaffold(
-        body: AppearanceScope(
-          settings: settings ?? AppearanceSettings(),
-          child: ChatsPage(
-            client: client,
-            pickAttachment: picker,
-            pickPhoto: photoPicker,
-            composerActionPinStore: pinStore,
-            mediaSearch: mediaSearch,
-            mediaFavoriteStore: favoriteStore ?? _MemoryFavoriteStore(),
+    StudioScope(
+      studio: studio ?? GiphyStudio.device,
+      child: MaterialApp(
+        theme: ThemeData(splashFactory: InkRipple.splashFactory),
+        home: Scaffold(
+          body: AppearanceScope(
+            settings: settings ?? AppearanceSettings(),
+            child: ChatsPage(
+              client: client,
+              pickAttachment: picker,
+              pickPhoto: photoPicker,
+              composerActionPinStore: pinStore,
+              mediaSearch: mediaSearch,
+              mediaFavoriteStore: favoriteStore ?? _MemoryFavoriteStore(),
+            ),
           ),
         ),
       ),

@@ -7,8 +7,8 @@ import '../application/gif_suggestions.dart';
 
 // MemoryImage normally registers its bytes in Flutter's global image cache.
 // Only keep this codec alive while it is displayed.
-class _TransientImage extends MemoryImage {
-  const _TransientImage(super.bytes);
+class TransientGif extends MemoryImage {
+  const TransientGif(super.bytes);
 
   @override
   void resolveStreamForKey(
@@ -25,7 +25,7 @@ class _TransientImage extends MemoryImage {
   }
 }
 
-Widget _attribution() => ColoredBox(
+Widget giphyAttribution() => ColoredBox(
   color: Colors.white,
   child: Image.asset(
     'assets/powered-by-giphy.png',
@@ -140,7 +140,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _attribution(),
+              giphyAttribution(),
               if (choice.creator.isNotEmpty)
                 Text(
                   '@${choice.creator}',
@@ -160,7 +160,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
                     );
                   }
                   return Image(
-                    image: _TransientImage(data),
+                    image: TransientGif(data),
                     height: 184,
                     fit: BoxFit.contain,
                     semanticLabel: choice.title,
@@ -202,7 +202,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Align(alignment: Alignment.centerLeft, child: _attribution()),
+        Align(alignment: Alignment.centerLeft, child: giphyAttribution()),
         SizedBox(
           height: 66,
           child: ListView.separated(
@@ -219,7 +219,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
                   key: Key('online-gif-$i'),
                   onTap: () => _preview(item),
                   child: Image(
-                    image: _TransientImage(item.still),
+                    image: TransientGif(item.still),
                     width: 78,
                     height: 58,
                     semanticLabel: item.title,

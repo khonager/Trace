@@ -6,6 +6,7 @@ enum ComposerAction {
   voiceMessage,
   gifSearch,
   stickerSearch,
+  studio,
 }
 
 abstract interface class ComposerActionPinStore {
