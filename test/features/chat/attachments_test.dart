@@ -148,7 +148,9 @@ void main() {
         fixture.offsetInBytes,
         fixture.lengthInBytes,
       );
+      var now = DateTime.utc(2026);
       final provider = GifSuggestions(
+        clock: () => now,
         key: 'dedicated',
         manualKey: 'manual',
         client: () => MockClient((request) async {
@@ -197,16 +199,20 @@ void main() {
         settings: settings,
       );
       final field = find.byKey(const Key('message-composer-room-1'));
-      await tester.enterText(field, 'some text');
-      await tester.pump(const Duration(seconds: 2));
+      for (final word in ['Test', 'Random', 'some text']) {
+        await tester.enterText(field, word);
+        await tester.pump(const Duration(seconds: 2));
+      }
       expect(calls, isEmpty);
       settings.setOnlineGifs(true);
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 2));
       expect(calls, isEmpty);
       for (final draft in [
-        'Test',
-        'Random',
+        'Passcode',
+        'Secret',
+        'Verification',
+        '12345',
         'secret token',
         'foo@example.org',
         'https://example.org',
@@ -215,6 +221,39 @@ void main() {
         await tester.enterText(field, draft);
         await tester.pump(const Duration(seconds: 1));
       }
+      expect(calls, isEmpty);
+      for (final word in ['Test', 'Random']) {
+        await tester.enterText(field, word);
+        await tester.pump(const Duration(milliseconds: 899));
+        expect(calls, isEmpty);
+        await tester.pump(const Duration(milliseconds: 2));
+        await tester.pump();
+        expect(calls.first.queryParameters['q'], word);
+        expect(calls.map((uri) => uri.path), [
+          '/v1/gifs/search',
+          '/first/still.gif',
+          '/second/still.gif',
+        ]);
+        for (final i in [0, 1]) {
+          final image = tester.widget<Image>(
+            find.descendant(
+              of: find.byKey(Key('online-gif-$i')),
+              matching: find.byType(Image),
+            ),
+          );
+          expect((image.image as MemoryImage).bytes, gif);
+        }
+        expect(client.sentName, isNull);
+        await tester.enterText(field, '');
+        await tester.pump();
+        expect(find.byKey(const Key('online-gifs')), findsNothing);
+        calls.clear();
+        now = now.add(const Duration(seconds: 16));
+      }
+      await tester.enterText(field, 'Cancel');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.enterText(field, '');
+      await tester.pump(const Duration(seconds: 1));
       expect(calls, isEmpty);
       for (final draft in ['a test', 'a rand', 'a random', 'a quokka']) {
         await tester.enterText(field, draft);

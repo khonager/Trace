@@ -762,7 +762,7 @@ class _AppearanceCard extends StatelessWidget {
               value: settings.onlineGifs,
               title: const Text('Online GIF suggestions'),
               subtitle: const Text(
-                'Send a keyword to GIPHY after a pause, even in encrypted chats.',
+                'Share a search term with GIPHY as you type, including one-word drafts.',
               ),
               onChanged: (enable) async {
                 if (!enable) {
@@ -774,7 +774,7 @@ class _AppearanceCard extends StatelessWidget {
                   builder: (context) => AlertDialog(
                     title: const Text('Share keywords with GIPHY?'),
                     content: const Text(
-                      'As you type, the last eligible word in a multi-word draft may be sent to GIPHY before you send the message. This also applies in encrypted chats. GIPHY can see your IP address and the word, which could be private. Trace sends no room ID or chat history.',
+                      'As you type, Trace sends the last eligible word to GIPHY as a search term after a pause. If you type one eligible word, GIPHY receives your entire draft. This happens before you send, even in encrypted chats. GIPHY sees your IP address and the word, which may be private. Trace shares no room ID or chat history.',
                     ),
                     actions: [
                       TextButton(

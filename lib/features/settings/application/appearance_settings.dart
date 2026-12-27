@@ -9,6 +9,8 @@ class AppearanceSettings extends ChangeNotifier {
   AppearanceSettings({GifSuggestions? gifSource})
     : gifSource = gifSource ?? GifSuggestions.device;
   final GifSuggestions gifSource;
+  // Keep consent for the old multi-word-only policy separate.
+  static const _onlineConsent = 'onlineGifsIncludingSingleWords';
   bool onlineGifs = false;
   static const _prefix = 'appearance.v1.';
   final Map<String, Object> _pending = {};
@@ -35,7 +37,7 @@ class AppearanceSettings extends ChangeNotifier {
     onlineGifs =
         mediaSuggestions &&
         gifSource.configured &&
-        (preferences.getBool('${_prefix}onlineGifs') ?? false);
+        (preferences.getBool('$_prefix$_onlineConsent') ?? false);
     separateGroups = preferences.getBool('${_prefix}separateGroups') ?? false;
     useProfileBackground =
         preferences.getBool('${_prefix}useProfileBackground') ?? true;
@@ -70,7 +72,7 @@ class AppearanceSettings extends ChangeNotifier {
 
   void setOnlineGifs(bool value) {
     _setBool(
-      'onlineGifs',
+      _onlineConsent,
       value && gifSource.configured && mediaSuggestions,
       (enabled) => onlineGifs = enabled,
     );
@@ -99,7 +101,7 @@ class AppearanceSettings extends ChangeNotifier {
       'stickerSize': stickerSize,
       'chatPeekWidth': chatPeekWidth,
       'mediaSuggestions': mediaSuggestions,
-      'onlineGifs': onlineGifs,
+      _onlineConsent: onlineGifs,
       'separateGroups': separateGroups,
       'useProfileBackground': useProfileBackground,
       'backgroundBlur': backgroundBlur,

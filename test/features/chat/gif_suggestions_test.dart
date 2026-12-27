@@ -5,13 +5,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/gif_suggestions.dart';
 
 void main() {
-  test('only literal eligible final words can leave a multi-word draft', () {
+  test('only one eligible literal word can leave a draft', () {
     expect(suggestionWord('a quokka'), 'quokka');
     expect(suggestionWord('ein würfel'), 'würfel');
+    for (final text in ['test', 'Test', 'Random', 'Quokka', 'würfel']) {
+      expect(suggestionWord(text), text);
+    }
     for (final text in [
-      'test',
-      'Test',
-      'Random',
+      'Code',
+      'PIN',
+      'Password',
+      'mypassword',
+      'secrethere',
+      'Passphrase',
+      'secret',
+      'pAsSwOrD',
+      'a123',
+      '+123456789',
+      'a@example.org',
+      'https://example.org',
+      'a' * 121,
       'my password',
       'an otp',
       'a UserName',

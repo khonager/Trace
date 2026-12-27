@@ -275,11 +275,18 @@ void main() {
   testWidgets('appearance sliders and switches update on the current page', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'appearance.v1.onlineGifs': true,
+      'appearance.v1.mediaSuggestions': true,
+    });
     final appearance = AppearanceSettings(
       gifSource: GifSuggestions(key: 'dedicated', manualKey: 'manual'),
     );
     addTearDown(appearance.dispose);
+    await appearance.load();
+    expect(appearance.mediaSuggestions, isTrue);
+    expect(appearance.onlineGifs, isFalse);
+    appearance.setMediaSuggestions(false);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -302,6 +309,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(online);
       await tester.pumpAndSettle();
+      expect(
+        find.textContaining('GIPHY receives your entire draft'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('even in encrypted chats'), findsOneWidget);
       expect(appearance.onlineGifs, isFalse);
       await tester.tap(find.text(allow ? 'Allow online GIFs' : 'Keep offline'));
       await tester.pumpAndSettle();

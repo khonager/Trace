@@ -7,11 +7,17 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 // Never accept identifiers, numbers, URLs, mixed-case secrets or a whole
-// message. This conservative heuristic cannot recognize every private word.
-final _phrase = RegExp(r'^[a-zA-ZäöüÄÖÜß]+(?: [a-zA-ZäöüÄÖÜß]+){1,15}$');
-final _keyword = RegExp(r'^[a-zäöüß]{3,18}$');
+// multi-word message. This conservative heuristic cannot recognize every private word.
+final _phrase = RegExp(r'^[a-zA-ZäöüÄÖÜß]+(?: [a-zA-ZäöüÄÖÜß]+){0,15}$');
+final _keyword = RegExp(r'^[a-zA-ZäöüÄÖÜß][a-zäöüß]{2,17}$');
 final _sensitive = RegExp(
-  r'\b(password|passwort|secret|token|pin|login|code|otp|address|adresse|email|mail|phone|telefon|account|konto|iban|bank|credit|card|name|contact|kontakt|key|seed|recovery|health|diagnosis|doctor|arzt|sex|private|privat|geheim|http|https|www)\b',
+  r'password|passwort|passcode|passkey|passphrase|verification|secret|apikey|'
+  r'accesscode|token|geheim|kennwort|privatekey|recovery|mnemonic|'
+  r'\b(verify|auth|unlock|security|postcode|telephone|mobile|wallet|bitcoin|'
+  r'passport|social|ssn|debit|creditcard|cvv|tfa|zugang|pin|login|code|otp|'
+  r'address|adresse|email|mail|phone|telefon|account|konto|iban|bank|credit|'
+  r'card|name|contact|kontakt|key|seed|health|diagnosis|doctor|arzt|sex|'
+  r'private|privat|http|https|www)\b',
   caseSensitive: false,
 );
 
@@ -22,6 +28,7 @@ String? suggestionWord(String draft) {
     return null;
   }
   final word = draft.split(' ').last;
+  if (word != draft && word != word.toLowerCase()) return null;
   return _keyword.hasMatch(word) ? word : null;
 }
 
