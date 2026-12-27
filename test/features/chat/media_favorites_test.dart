@@ -26,35 +26,24 @@ void main() {
   });
 
   test(
-    'local suggestions discard unsafe entries, deduplicate and limit matches',
+    'offline stickers rank matches but never require a recognized keyword',
     () {
-      MediaIdea idea(String id, {String scheme = 'https'}) => (
-        result: MediaSearchResult(
-          id: id,
-          title: 'Birthday party',
-          previewUri: Uri.parse('$scheme://example.org/preview'),
-          downloadUri: Uri.parse('$scheme://example.org/download'),
-          mimeType: 'image/gif',
-          source: 'Brave',
-        ),
-        kind: MediaSearchKind.gif,
-        bytes: null,
-        term: '',
+      expect(mediaIdeasFor('Test').first, MediaIdea.lab);
+      expect(mediaIdeasFor('Random').first, MediaIdea.dice);
+      expect(mediaIdeasFor('haha').first, MediaIdea.laugh);
+      expect(mediaIdeasFor('Alles Gute zum Geburtstag!').first, MediaIdea.cake);
+      for (final draft in ['Zyxquorb', '猫', '🥑', '?', '6', 'a' * 8000]) {
+        expect(mediaIdeasFor(draft).toSet(), hasLength(12));
+      }
+      expect(mediaIdeasFor('   '), isEmpty);
+      expect(
+        mediaIdeasFor('novel', recent: [MediaIdea.planet]).first,
+        MediaIdea.planet,
       );
-      final index = MediaIdeaIndex([
-        idea('bad', scheme: 'file'),
-        idea(''),
-        idea('a'),
-        idea('a'),
-        idea('b'),
-        idea('c'),
-      ]);
-      final matches = index.match('Alles Gute zum Geburtstag!');
-      expect(matches.map((item) => item.result?.id), ['a', 'b', null]);
-      expect(matches.last.term, 'birthday');
-      expect(index.match('celebration unrelated text today here'), isEmpty);
-      expect(index.match('history'), isEmpty);
-      expect(index.match(''), isEmpty);
+      expect(
+        mediaIdeasFor('Random', recent: [MediaIdea.planet]).first,
+        MediaIdea.dice,
+      );
     },
   );
 

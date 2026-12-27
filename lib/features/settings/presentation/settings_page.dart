@@ -751,7 +751,7 @@ class _AppearanceCard extends StatelessWidget {
             key: const Key('media-suggestions-switch'),
             title: const Text('Suggest GIFs and stickers'),
             subtitle: const Text(
-              'Match on this device as you type. Tap to preview a favorite or open search.',
+              'Show animated stickers from the offline pack as you type. Tap to preview before sending.',
             ),
             value: settings.mediaSuggestions,
             onChanged: settings.setMediaSuggestions,

@@ -1,112 +1,59 @@
 import 'package:flutter/material.dart';
 
-import '../application/media_favorites.dart';
 import '../application/media_ideas.dart';
-import '../application/media_search.dart';
 
-class MediaIdeaStrip extends StatefulWidget {
+class MediaIdeaStrip extends StatelessWidget {
   const MediaIdeaStrip({
     super.key,
     required this.controller,
-    required this.favorites,
     required this.recent,
     required this.onPick,
   });
 
   final TextEditingController controller;
-  final MediaFavoriteStore favorites;
   final List<MediaIdea> recent;
   final ValueChanged<MediaIdea> onPick;
 
   @override
-  State<MediaIdeaStrip> createState() => _MediaIdeaStripState();
-}
-
-class _MediaIdeaStripState extends State<MediaIdeaStrip> {
-  late MediaIdeaIndex _index;
-  @override
-  void initState() {
-    super.initState();
-    _index = MediaIdeaIndex(widget.recent);
-    _load();
-  }
-
-  Future<void> _load() async {
-    final items = [...widget.recent];
-    for (final kind in MediaSearchKind.values) {
-      try {
-        final results = await widget.favorites.load(kind);
-        if (!mounted) return;
-        for (final result in results.take(mediaFavoriteLimitPerKind)) {
-          items.add((kind: kind, result: result, bytes: null, term: ''));
-        }
-      } catch (_) {
-        // A broken local preference must never block composing or manual search.
-      }
-    }
-    if (mounted) setState(() => _index = MediaIdeaIndex(items));
-  }
-
-  @override
   Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: widget.controller,
+    valueListenable: controller,
     builder: (context, value, _) {
-      if (!value.composing.isCollapsed) return const SizedBox.shrink();
-      final ideas = _index.match(value.text);
+      final ideas = mediaIdeasFor(value.text, recent: recent);
       if (ideas.isEmpty) return const SizedBox.shrink();
       return SizedBox(
         key: const Key('media-ideas'),
-        height: 52,
+        height: 66,
         child: ListView.separated(
+          key: ValueKey(ideas.first),
           scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.only(bottom: 8),
           itemCount: ideas.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          cacheExtent: 72,
+          separatorBuilder: (_, _) => const SizedBox(width: 6),
           itemBuilder: (context, i) {
             final idea = ideas[i];
-            final gif = idea.kind == MediaSearchKind.gif;
-            final type = gif ? 'GIF' : 'Sticker';
-            final label = idea.result?.title ?? idea.term;
-            final icon = Icon(
-              gif ? Icons.gif_box_outlined : Icons.emoji_emotions_outlined,
-              size: 21,
-            );
-            return Center(
-              child: ActionChip(
-                key: ValueKey(idea),
-                tooltip: idea.result == null
-                    ? 'Open $type search for $label'
-                    : 'Preview $type · $label',
-                avatar: idea.bytes == null
-                    ? (idea.result == null
-                          ? const Icon(Icons.search, size: 18)
-                          : icon)
-                    : ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.memory(
-                          idea.bytes!,
-                          width: 24,
-                          height: 24,
-                          cacheWidth: 72,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => icon,
-                        ),
-                      ),
-                label: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 164),
-                  child: Text(
-                    idea.result == null ? '$type · $label' : label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            return Semantics(
+              button: true,
+              label: 'Preview ${idea.title}',
+              child: Material(
+                clipBehavior: Clip.antiAlias,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  key: Key('suggest-${idea.name}'),
+                  onTap: () {
+                    if (!context.mounted || controller.text != value.text) {
+                      return;
+                    }
+                    onPick(idea);
+                  },
+                  child: Image.asset(
+                    idea.thumbnail,
+                    width: 58,
+                    height: 58,
+                    fit: BoxFit.cover,
+                    excludeFromSemantics: true,
                   ),
                 ),
-                onPressed: () {
-                  if (!mounted ||
-                      widget.controller.text != value.text ||
-                      !_index.match(value.text).contains(idea)) {
-                    return;
-                  }
-                  widget.onPick(idea);
-                },
               ),
             );
           },
@@ -115,3 +62,51 @@ class _MediaIdeaStripState extends State<MediaIdeaStrip> {
     },
   );
 }
+
+Future<bool> previewSticker(BuildContext context, MediaIdea idea) async =>
+    await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: Image.asset(
+                  MediaQuery.disableAnimationsOf(context)
+                      ? idea.thumbnail
+                      : idea.animation,
+                  width: 168,
+                  height: 168,
+                  semanticLabel: idea.title,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel'),
+                  ),
+                  const Spacer(),
+                  Flexible(
+                    flex: 5,
+                    child: FilledButton.icon(
+                      key: const Key('send-suggested-sticker'),
+                      onPressed: () => Navigator.pop(context, true),
+                      icon: const Icon(Icons.send_rounded, size: 18),
+                      label: const Text('Send sticker'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    ) ??
+    false;

@@ -149,7 +149,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   late final MediaFavoriteStore _mediaFavoriteStore;
   final _recentPicks = <MediaIdea>[];
   String? _recentRoom;
-  int _pickerRevision = 0;
   bool _suggestionsEnabled = false;
   late final ComposerActionPinStore _composerActionPinStore;
   List<ComposerAction> _pinnedComposerActions = const [];
@@ -1143,19 +1142,17 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   Widget? _mediaIdeas() {
     if (!_suggestionsEnabled ||
         widget.client == null ||
-        !_mediaSearch.isConfigured ||
         _conversations.isEmpty) {
       return null;
     }
     final room = _conversations[_activeConversation].id;
     return MediaIdeaStrip(
-      key: ValueKey((room, _pickerRevision)),
+      key: ValueKey(room),
       controller: _composerController,
-      favorites: _mediaFavoriteStore,
       recent: room == _recentRoom ? _recentPicks : const [],
       onPick: (idea) {
         if (_suggestionsEnabled && _inRoom(room)) {
-          unawaited(_showMediaSearch(idea.kind, idea: idea));
+          unawaited(_showSticker(room, idea));
         }
       },
     );
@@ -1167,7 +1164,34 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       _conversations[_activeConversation].id == room &&
       _locks?.locked(room) != true;
 
-  Future<void> _showMediaSearch(MediaSearchKind kind, {MediaIdea? idea}) async {
+  Future<void> _showSticker(String roomId, MediaIdea idea) async {
+    final client = widget.client;
+    if (client == null || _attachmentBusy) return;
+    final draft = _composerController.value;
+    if (!await previewSticker(context, idea)) return;
+    if (!_inRoom(roomId) ||
+        client != widget.client ||
+        !_suggestionsEnabled ||
+        _composerController.text != draft.text ||
+        _attachmentBusy) {
+      return;
+    }
+    await _sendPickedMedia(roomId, MediaSearchKind.sticker, () async {
+      final data = await rootBundle.load(idea.animation);
+      return (
+        name: '${idea.name}.gif',
+        media: DownloadedMedia(
+          bytes: data.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          ),
+          mimeType: 'image/gif',
+        ),
+      );
+    }, local: idea);
+  }
+
+  Future<void> _showMediaSearch(MediaSearchKind kind) async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
@@ -1179,41 +1203,44 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         kind: kind,
         mediaSearch: _mediaSearch,
         favoriteStore: _mediaFavoriteStore,
-        idea: idea,
       ),
     );
-    if (!_inRoom(roomId) || client != widget.client) return;
-    if (_suggestionsEnabled) setState(() => _pickerRevision++);
-    if (result == null) return;
+    if (result == null || !_inRoom(roomId) || client != widget.client) return;
+    await _sendPickedMedia(roomId, kind, () async {
+      final media = await _mediaSearch.download(result);
+      return (name: _mediaFileName(result, media.mimeType), media: media);
+    });
+  }
+
+  Future<void> _sendPickedMedia(
+    String roomId,
+    MediaSearchKind kind,
+    Future<({String name, DownloadedMedia media})> Function() load, {
+    MediaIdea? local,
+  }) async {
+    final client = widget.client;
+    if (client == null || _attachmentBusy) return;
     setState(() => _attachmentBusy = true);
     try {
-      final downloaded = await _mediaSearch.download(result);
-      if (!_inRoom(roomId) || client != widget.client) return;
+      final picked = await load();
+      if (!_inRoom(roomId) ||
+          client != widget.client ||
+          (local != null && !_suggestionsEnabled)) {
+        return;
+      }
       await client.sendFile(
         roomId: roomId,
         name:
-            '${kind == MediaSearchKind.sticker ? 'sticker-' : ''}${_mediaFileName(result, downloaded.mimeType)}',
-        bytes: downloaded.bytes,
-        mimeType: downloaded.mimeType,
+            '${kind == MediaSearchKind.sticker ? 'sticker-' : ''}${picked.name}',
+        bytes: picked.media.bytes,
+        mimeType: picked.media.mimeType,
       );
       if (!mounted || !_inRoom(roomId) || client != widget.client) return;
-      // Keep at most four small previews from explicit picks in this room.
-      if (_suggestionsEnabled && validMediaIdea(result)) {
+      if (_suggestionsEnabled && local != null) {
         if (_recentRoom != roomId) _recentPicks.clear();
         _recentRoom = roomId;
-        _recentPicks.removeWhere(
-          (item) =>
-              item.kind == kind &&
-              mediaFavoriteId(item.result!) == mediaFavoriteId(result),
-        );
-        _recentPicks.insert(0, (
-          kind: kind,
-          result: result,
-          term: '',
-          bytes: downloaded.bytes.length <= 512 * 1024
-              ? downloaded.bytes
-              : null,
-        ));
+        _recentPicks.remove(local);
+        _recentPicks.insert(0, local);
         if (_recentPicks.length > 4) _recentPicks.removeLast();
       }
       ScaffoldMessenger.of(context).showSnackBar(
@@ -4933,9 +4960,7 @@ IconData _composerActionIcon(ComposerAction action) => switch (action) {
 };
 
 class _MediaSearchSheet extends StatefulWidget {
-  final MediaIdea? idea;
   const _MediaSearchSheet({
-    this.idea,
     required this.kind,
     required this.mediaSearch,
     required this.favoriteStore,
@@ -4957,15 +4982,10 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   String? _error;
   bool _searching = false;
   bool _showFavorites = false;
-  bool _submitted = false;
 
   @override
   void initState() {
     super.initState();
-    if (widget.idea case final idea?) {
-      _queryController.text = idea.term;
-      if (idea.result case final result?) _results = [result];
-    }
     _favoritesLoad = _loadFavorites();
   }
 
@@ -4990,7 +5010,6 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     if (query.isEmpty || _searching) return;
     setState(() {
       _searching = true;
-      _submitted = true;
       _error = null;
       _showFavorites = false;
     });
@@ -5060,7 +5079,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             child: TextField(
               key: Key('media-search-${widget.kind.name}'),
               controller: _queryController,
-              autofocus: widget.idea?.result == null,
+              autofocus: true,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _search(),
               decoration: InputDecoration(
@@ -5139,13 +5158,6 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         title: 'Search failed',
         body: error,
         action: TextButton(onPressed: _search, child: const Text('Try again')),
-      );
-    }
-    if (!_submitted && widget.idea?.result == null && widget.idea != null) {
-      return const _MediaSearchMessage(
-        icon: Icons.search,
-        title: 'Ready to search',
-        body: 'Edit the term or tap the arrow to search online.',
       );
     }
     if (_results.isEmpty) {

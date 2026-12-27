@@ -1,109 +1,156 @@
-import 'dart:typed_data';
+/// Only app-owned assets are eligible. No provider IDs, search history or URLs.
+enum MediaIdea {
+  lab(
+    'Experiment',
+    'test testing tests check probe versuch experiment prüfen science chemistry labor lab 🧪',
+  ),
+  dice(
+    'Roll the dice',
+    'random zufall zufällig lucky glück würfel chance roulette chaos gamble 🎲',
+  ),
+  laugh(
+    'Cracking up',
+    'haha hahaha hehehe lol funny laugh lmao lachen lustig witzig 😂 🤣',
+  ),
+  heart(
+    'All love',
+    'love liebe hugs hug kiss kuss heart lieb herz drück lieben sweetheart ❤ 🥰 😍',
+  ),
+  coffee(
+    'Coffee break',
+    'coffee kaffee break work morgen morning tee tea early pause ☕',
+  ),
+  cat(
+    'Hello kitty',
+    'hello hi hallo hey moin cat kitten katze katzen kitty meow 👋 🐱',
+  ),
+  planet(
+    'In orbit',
+    'space saturn world welt planet stars alien universe crazy weird strange 🪐',
+  ),
+  cheers(
+    'Cheers',
+    'cheers party drinks drink prost feiern feier beer bier yay weekend wochenende 🍻 🥳',
+  ),
+  rain(
+    'Rainy day',
+    'rain regen sad traurig cry crying storm weather wetter sorry leid 😢 😭',
+  ),
+  toast(
+    'Toasty',
+    'toast bread brot hungry essen food hunger breakfast frühstück lecker yum 🍞',
+  ),
+  wow(
+    'Whoa',
+    'wow whoa omg what was echt really shocked surprise krass wahnsinn 😮 🤯',
+  ),
+  frog(
+    'Little frog',
+    'frog frosch green grün pond meme silly wild nature natur 🐸',
+  ),
+  ghost(
+    'Boo',
+    'ghost geist boo spooky halloween scared angst bye goodbye tschüss ciao 👻',
+  ),
+  flower(
+    'For you',
+    'flower blume flowers blumen danke thank thanks dankeschön pretty schön frühling spring 🌸 🙏',
+  ),
+  rocket(
+    'Lift off',
+    'go let start launch fast los schnell speed race travel reise ready rocket rakete 🚀',
+  ),
+  cake(
+    'Happy birthday',
+    'cake birthday kuchen geburtstag happy glückwunsch celebrate party torte 🎂',
+  ),
+  sleep(
+    'Sleep tight',
+    'sleep tired müde night goodnight nacht mond moon dreaming träume schlaf schlafen 😴 🌙',
+  ),
+  fire('On fire', 'fire feuer hot heiß cool lit amazing awesome stark geil 🔥'),
+  dog(
+    'Best friend',
+    'dog puppy hund hunde freund freunde friends friend cute süß good 🐶',
+  ),
+  game(
+    'Play time',
+    'play game gamer gaming spiel spielen zocken win won controller 🎮',
+  ),
+  music(
+    'Good vibes',
+    'music musik song dance tanzen sing singen lied sound vibes 🎵 🎶',
+  ),
+  fish(
+    'Splash',
+    'fish fisch sea meer ocean swim schwimmen water wasser beach strand 🐟',
+  ),
+  gift(
+    'Surprise',
+    'gift present geschenk surprise überraschung christmas weihnachten birthday 🎁',
+  ),
+  star(
+    'Shine',
+    'star stern yes okay ok ja super toll bravo congrats congratulations gut great nice schön ⭐ 👍',
+  );
 
-import 'media_favorites.dart';
-import 'media_search.dart';
+  const MediaIdea(this.title, this.tags);
+  final String title;
+  final String tags;
+  String get thumbnail => 'assets/sparks/$name.png';
+  String get animation => 'assets/sparks/$name.gif';
+}
 
-typedef MediaIdea = ({
-  MediaSearchKind kind,
-  MediaSearchResult? result,
-  Uint8List? bytes,
-  String term,
-});
-
-// Only these fixed labels may become search shortcuts. Never copy a word
-// from a message into a provider query.
-const _topics = {
-  'hello': 'hello hi hey hallo moin servus wave waving winken 👋',
-  'laugh': 'laugh laughing haha hahaha lol lmao lustig lachen witzig 😂 🤣',
-  'love': 'love lieben liebe lieb herz heart kiss kuss ❤️ ❤ 😍 🥰',
-  'thanks': 'thanks thank danke dank dankeschön dankeschon 🙏',
-  'party': 'party feiern feier yay juhu hooray cheers prost 🎉 🥳',
-  'birthday': 'birthday geburtstag geburtstagskind 🎂',
-  'congrats': 'congrats congratulations glückwunsch glückwünsche bravo 👏',
-  'good night': 'night goodnight nacht schlaf schlafen müde tired 😴',
-  'good morning': 'morning morgen frühstück coffee kaffee ☕',
-  'hug': 'hug hugs umarmung drück knuddel 🤗',
-  'sad': 'sad traurig weinen crying cry 😭 😢',
-  'sorry': 'sorry entschuldigung leid',
-  'wow': 'wow omg surprised krass wahnsinn 🤯 😮',
-  'yes': 'yes yeah okay klar genau super toll 👍',
-  'bye': 'bye goodbye tschüss tschuss ciao',
-  'cat': 'cat cats kitty kitten katze katzen kater 🐱',
-  'dog': 'dog dogs puppy hund hunde 🐶',
-};
-
-final _topicByWord = {
-  for (final topic in _topics.entries)
-    for (final word in topic.value.split(' ')) word: topic.key,
-};
 final _words = RegExp(
   r'[\p{L}\p{N}]+|\p{Extended_Pictographic}',
   unicode: true,
 );
 
-Iterable<String> _tokens(String text) =>
-    _words.allMatches(text.toLowerCase()).map((match) => match[0]!);
+final _index = {
+  for (final idea in MediaIdea.values)
+    idea: {idea.name, ...idea.tags.split(' ')},
+};
 
-bool _safe(Uri url) =>
-    url.scheme == 'https' && url.host.isNotEmpty && url.userInfo.isEmpty;
-
-bool validMediaIdea(MediaSearchResult result) =>
-    result.id.trim().isNotEmpty &&
-    result.title.trim().isNotEmpty &&
-    result.title.length <= 200 &&
-    _safe(result.previewUri) &&
-    _safe(result.downloadUri) &&
-    const {'image/gif', 'image/webp', 'image/png'}.contains(result.mimeType);
-
-/// Bounded metadata index. No controller, draft history or provider access.
-class MediaIdeaIndex {
-  final _items = <(MediaIdea, Set<String>)>[];
-
-  MediaIdeaIndex(Iterable<MediaIdea> items) {
-    final seen = <(MediaSearchKind, String)>{};
-    for (final item in items) {
-      final result = item.result;
-      if (result == null ||
-          !validMediaIdea(result) ||
-          !seen.add((item.kind, mediaFavoriteId(result)))) {
-        continue;
+/// Score the last few words, with partial matches while typing. Keep the
+/// fallback order stable within a word. Nothing from the draft is saved.
+List<MediaIdea> mediaIdeasFor(
+  String draft, {
+  List<MediaIdea> recent = const [],
+}) {
+  final tail = draft.length > 160 ? draft.substring(draft.length - 160) : draft;
+  if (tail.trim().isEmpty && draft.trim().isEmpty) return const [];
+  final words = _words
+      .allMatches(tail.toLowerCase())
+      .map((m) => m[0]!)
+      .toList()
+      .reversed
+      .take(4);
+  final scores = <MediaIdea, int>{};
+  for (final entry in _index.entries) {
+    var weight = 8;
+    var score = 0;
+    for (final word in words) {
+      if (entry.value.contains(word)) {
+        score += 16 * weight;
+      } else if (word.length >= 3 &&
+          entry.value.any((tag) => tag.startsWith(word))) {
+        score += 6 * weight;
       }
-      final words = _tokens(result.title).toSet();
-      _items.add((
-        item,
-        {
-          ...words,
-          ...words.map((word) => _topicByWord[word]).whereType<String>(),
-        },
-      ));
+      weight ~/= 2;
     }
+    scores[entry.key] = score;
   }
-
-  List<MediaIdea> match(String draft) {
-    if (draft.isEmpty) return const [];
-    final start = draft.length > 120 ? draft.length - 120 : 0;
-    final tokens = _tokens(draft.substring(start)).toList();
-    if (start > 0 && tokens.isNotEmpty) tokens.removeAt(0);
-    for (final word in tokens.reversed.take(4)) {
-      final topic = _topicByWord[word];
-      if (topic == null && word.length < 3) continue;
-      final ideas = <MediaIdea>[];
-      final shortcuts = <MediaIdea>[];
-      for (final kind in MediaSearchKind.values) {
-        final hits = _items.where(
-          (entry) =>
-              entry.$1.kind == kind &&
-              (entry.$2.contains(word) || entry.$2.contains(topic)),
-        );
-        ideas.addAll(hits.take(2).map((entry) => entry.$1));
-        if (hits.isEmpty && topic != null) {
-          shortcuts.add((kind: kind, result: null, bytes: null, term: topic));
-        }
-      }
-      if (ideas.isNotEmpty || shortcuts.isNotEmpty) {
-        return [...ideas, ...shortcuts];
-      }
-    }
-    return const [];
-  }
+  final catalog = MediaIdea.values;
+  final offset = (words.firstOrNull ?? tail).runes.first % catalog.length;
+  final results = <MediaIdea>{
+    ...recent,
+    ...catalog.skip(offset),
+    ...catalog.take(offset),
+  }.toList();
+  final order = results.toList();
+  results.sort((a, b) {
+    final rank = scores[b]!.compareTo(scores[a]!);
+    return rank != 0 ? rank : order.indexOf(a).compareTo(order.indexOf(b));
+  });
+  return results.take(12).toList(growable: false);
 }

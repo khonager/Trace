@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -155,7 +156,7 @@ void main() {
       settings.setMediaSuggestions(enabled);
       await tester.pumpAndSettle();
       for (var i = 0; i < 40; i++) {
-        await tester.enterText(field, 'private $i danke');
+        await tester.enterText(field, 'private $i zyxq${i}zz');
         await tester.pump();
         expect(strip, enabled ? findsOneWidget : findsNothing);
         expect(media.searches, 0);
@@ -170,34 +171,37 @@ void main() {
           .whereType<NetworkImage>(),
       isEmpty,
     );
-    final stale = tester
-        .widget<ActionChip>(find.widgetWithText(ActionChip, 'GIF · thanks'))
-        .onPressed!;
-    await tester.enterText(field, 'unrelated');
+    await tester.enterText(field, 'Test');
+    await tester.pump();
+    final lab = find.byKey(const Key('suggest-lab'));
+    final stale = tester.widget<InkWell>(lab).onTap!;
+    final images = find.descendant(of: strip, matching: find.byType(Image));
+    expect(images.evaluate().length, greaterThan(3));
+    for (final image in tester.widgetList<Image>(images)) {
+      expect(image.image, isA<AssetImage>());
+    }
+    expect(
+      tester.getBottomLeft(strip).dy,
+      lessThanOrEqualTo(tester.getTopLeft(field).dy),
+    );
+    await tester.enterText(field, 'Random');
     await tester.pump();
     stale();
+    await tester.pump();
+    expect(find.byKey(const Key('send-suggested-sticker')), findsNothing);
+    expect(find.byKey(const Key('suggest-dice')).hitTestable(), findsOneWidget);
+    await tester.drag(strip, const Offset(-240, 0));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('suggest-dice')).hitTestable(), findsNothing);
+    await tester.enterText(field, 'Zimmerquux');
+    await tester.pump();
+    expect(images, findsWidgets);
+    await tester.enterText(field, '');
     await tester.pumpAndSettle();
     expect(strip, findsNothing);
-    expect(find.byKey(const Key('media-search-gif')), findsNothing);
-    await tester.enterText(field, 'private Geburtstag 🎂');
-    await tester.pump();
-    await tester.tap(find.text('GIF · birthday'));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const Key('media-search-gif')))
-          .controller!
-          .text,
-      'birthday',
-    );
     expect(media.searches, 0);
     expect(media.downloads, 0);
-    await tester.tap(find.byTooltip('Close'));
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<TextField>(field).controller!.text,
-      'private Geburtstag 🎂',
-    );
+    expect(client.sentName, isNull);
     await _chooseComposerAction(tester, 'Search GIFs');
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
@@ -210,74 +214,105 @@ void main() {
     await tester.pumpAndSettle();
     expect(media.downloads, 1);
     expect(client.sentName, 'A-wave.gif');
-    await tester.enterText(field, 'hallo');
+    await tester.enterText(field, 'another private draft');
     await tester.pump();
-    expect(find.text('A wave'), findsOneWidget);
-    expect(
-      find.descendant(of: strip, matching: find.byType(Image)),
-      findsOneWidget,
-    );
-    settings.setMediaSuggestions(false);
-    await tester.pumpAndSettle();
-    expect(strip, findsNothing);
-    settings.setMediaSuggestions(true);
-    await tester.pumpAndSettle();
-    expect(find.text('A wave'), findsNothing);
+    expect(images, findsWidgets);
     expect(media.searches, 1);
     expect(media.downloads, 1);
-    await tester.enterText(field, '');
+    settings.setMediaSuggestions(false);
     await tester.pumpAndSettle();
     expect(strip, findsNothing);
   });
 
-  testWidgets('saved sticker opens a preview only on tap', (tester) async {
-    final settings = AppearanceSettings()..mediaSuggestions = true;
-    addTearDown(settings.dispose);
-    final media = _FakeMediaSearch();
-    final client = _AttachmentClient();
-    final store = _MemoryFavoriteStore()
-      ..favorites = [
-        MediaSearchResult(
-          id: 'cat',
-          title: 'Sleepy kitten',
-          previewUri: Uri.parse('https://example.org/cat.gif'),
-          downloadUri: Uri.parse('https://example.org/cat.gif'),
-          mimeType: 'image/gif',
-          source: 'Brave',
-        ),
-      ];
-    await _openChat(
-      tester,
-      client: client,
-      picker: () async => null,
-      mediaSearch: media,
-      favoriteStore: store,
-      settings: settings,
-    );
-    await tester.enterText(
-      find.byKey(const Key('message-composer-room-1')),
-      'Katze',
-    );
-    await tester.pumpAndSettle();
-    final strip = find.byKey(const Key('media-ideas'));
-    expect(
-      find.descendant(of: strip, matching: find.byType(Image)),
-      findsNothing,
-    );
-    final preview = find.byTooltip('Preview Sticker · Sleepy kitten');
-    await tester.ensureVisible(preview);
-    await tester.pumpAndSettle();
-    await tester.tap(preview);
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('media-search-result-cat')), findsOneWidget);
-    expect(media.searches, 0);
-    expect(media.downloads, 0);
-    expect(client.sentName, isNull);
-    await tester.tap(find.byKey(const Key('media-search-result-cat')));
-    await tester.pumpAndSettle();
-    expect(client.sentName, 'sticker-Sleepy-kitten.gif');
-    expect(media.downloads, 1);
-  });
+  testWidgets(
+    'a local animation needs confirmation, keeps the draft and cannot cross rooms',
+    (tester) async {
+      final settings = AppearanceSettings()..mediaSuggestions = true;
+      addTearDown(settings.dispose);
+      final media = _FakeMediaSearch()..configured = false;
+      final client = _AttachmentClient();
+      final updates = StreamController<MatrixClientSnapshot>.broadcast();
+      addTearDown(updates.close);
+      client.updates = updates.stream;
+      await _openChat(
+        tester,
+        client: client,
+        picker: () async => null,
+        mediaSearch: media,
+        settings: settings,
+      );
+      final field = find.byKey(const Key('message-composer-room-1'));
+      await tester.enterText(field, 'Test');
+      await tester.pump();
+      final lab = find.byKey(const Key('suggest-lab'));
+      final send = find.byKey(const Key('send-suggested-sticker'));
+      await tester.tap(lab);
+      await tester.pumpAndSettle();
+      expect(send, findsOneWidget);
+      expect(client.sentName, isNull);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(client.sentName, isNull);
+      await tester.tap(lab);
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(client.sentName, 'sticker-lab.gif');
+      expect(client.sentMimeType, 'image/gif');
+      expect(client.sentBytes!.take(3), [71, 73, 70]);
+      expect(tester.widget<TextField>(field).controller!.text, 'Test');
+      client.sentName = null;
+      await tester.enterText(field, 'Random');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('suggest-dice')));
+      await tester.pumpAndSettle();
+      client.room = 'room-2';
+      updates.add(client.current);
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(client.sentName, isNull);
+      expect(find.byKey(const Key('media-ideas')), findsNothing);
+      expect(media.searches, 0);
+      expect(media.downloads, 0);
+    },
+  );
+
+  testWidgets(
+    'manual provider throttling leaves offline recommendations usable',
+    (tester) async {
+      final settings = AppearanceSettings()..mediaSuggestions = true;
+      addTearDown(settings.dispose);
+      final media = _FakeMediaSearch()..throttled = true;
+      final client = _AttachmentClient();
+      await _openChat(
+        tester,
+        client: client,
+        picker: () async => null,
+        mediaSearch: media,
+        settings: settings,
+      );
+      await _chooseComposerAction(tester, 'Search GIFs');
+      await tester.enterText(
+        find.byKey(const Key('media-search-gif')),
+        'waves',
+      );
+      await tester.tap(find.byKey(const Key('media-search-submit')));
+      await tester.pumpAndSettle();
+      expect(find.text('Search failed'), findsOneWidget);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('message-composer-room-1')),
+        'Random',
+      );
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.byKey(const Key('suggest-dice')), findsOneWidget);
+      expect(media.searches, 1);
+      expect(media.downloads, 0);
+      expect(client.sentName, isNull);
+    },
+  );
 
   testWidgets('searches for and sends a GIF through the media port', (
     tester,
@@ -476,7 +511,9 @@ final class _FakeMediaSearch implements MediaSearchPort {
   MediaSearchSafety? safety;
 
   @override
-  bool get isConfigured => true;
+  bool get isConfigured => configured;
+  bool configured = true;
+  bool throttled = false;
 
   @override
   Future<List<MediaSearchResult>> search({
@@ -485,6 +522,7 @@ final class _FakeMediaSearch implements MediaSearchPort {
     required MediaSearchSafety safety,
   }) async {
     searches++;
+    if (throttled) throw const MediaSearchException("HTTP 429");
     this.query = query;
     this.safety = safety;
     return [
@@ -510,6 +548,8 @@ final class _FakeMediaSearch implements MediaSearchPort {
 }
 
 final class _AttachmentClient implements MatrixClientPort {
+  String room = 'room-1';
+  Stream<MatrixClientSnapshot> updates = const Stream.empty();
   String? sentName;
   String? sentMimeType;
   Uint8List? sentBytes;
@@ -519,7 +559,7 @@ final class _AttachmentClient implements MatrixClientPort {
     phase: MatrixConnectionPhase.ready,
     rooms: [
       MatrixRoom(
-        id: 'room-1',
+        id: room,
         name: 'Files',
         preview: 'Share a file',
         timestamp: DateTime.utc(2026, 8, 31),
@@ -533,7 +573,7 @@ final class _AttachmentClient implements MatrixClientPort {
   );
 
   @override
-  Stream<MatrixClientSnapshot> get snapshots => const Stream.empty();
+  Stream<MatrixClientSnapshot> get snapshots => updates;
 
   @override
   Stream<MatrixVerificationPort> get verificationRequests =>
