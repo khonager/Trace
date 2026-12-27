@@ -31,8 +31,9 @@ Future<List<ChatAttachment>> attachmentsFromPaths(List<String> paths) async {
           readAsBytes: () async => bytes,
         ),
       );
-    } else if (uri != null && (uri.scheme.isEmpty || uri.scheme == 'file')) {
-      final file = uri.scheme == 'file' ? File.fromUri(uri) : File(value);
+    } else if ((Platform.isWindows && path.isAbsolute(value)) ||
+        (uri != null && (uri.scheme.isEmpty || uri.scheme == 'file'))) {
+      final file = uri?.scheme == 'file' ? File.fromUri(uri!) : File(value);
       if (await file.exists()) {
         result.add(
           ChatAttachment(

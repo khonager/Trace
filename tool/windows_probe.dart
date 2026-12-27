@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:trace/app/trace_app.dart';
 import 'package:trace/app/trace_composition.dart';
+import 'package:trace/features/chat/application/clipboard_files_io.dart';
 import 'package:trace/features/chat/application/configured_media_search_client.dart';
 import 'package:trace/features/chat/application/media_search.dart';
 import 'package:trace/features/chat/presentation/giphy_picker.dart';
@@ -86,6 +87,21 @@ Future<void> main() async {
       await storage.delete(key: probeKey);
     }
     require(await storage.read(key: probeKey) == null, 'Cleanup failed');
+
+    stage = 'Windows clipboard absolute path';
+    final temp = await Directory.systemTemp.createTemp('trace-probe');
+    try {
+      final file = File.fromUri(temp.uri.resolve('synthetic.txt'));
+      await file.writeAsString(message);
+      final attachments = await attachmentsFromPaths([file.path]);
+      require(attachments.length == 1, 'Windows file path lost');
+      require(
+        utf8.decode(await attachments.single.readAsBytes()) == message,
+        'Clipboard mock file mismatch',
+      );
+    } finally {
+      await temp.delete(recursive: true);
+    }
 
     stage = 'manual media search mock';
     require(!GiphyStudio.device.available, 'Mobile SDK offered on Windows');
