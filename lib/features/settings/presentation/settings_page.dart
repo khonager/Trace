@@ -771,7 +771,7 @@ class _AppearanceCard extends StatelessWidget {
               value: settings.onlineGifs,
               title: const Text('Online GIF suggestions'),
               subtitle: const Text(
-                'Share a search term with GIPHY as you type, including one-word drafts.',
+                'Share up to 50 characters of your draft with GIPHY after a pause.',
               ),
               onChanged: (enable) async {
                 if (!enable) {
@@ -781,9 +781,10 @@ class _AppearanceCard extends StatelessWidget {
                 final agree = await showDialog<bool>(
                   context: context,
                   builder: (context) => AlertDialog(
-                    title: const Text('Share keywords with GIPHY?'),
+                    scrollable: true,
+                    title: const Text('Share phrases with GIPHY?'),
                     content: const Text(
-                      'As you type, Trace sends the last eligible word to GIPHY as a search term after a pause. If you type one eligible word, GIPHY receives your entire draft. This happens before you send, even in encrypted chats. GIPHY sees your IP address and the word, which may be private. Trace shares no room ID or chat history.',
+                      'As you type, Trace sends up to 50 characters from the end of your message to GIPHY after a pause. For short messages, GIPHY receives your entire draft, even in encrypted chats. GIPHY sees your IP address. Filters can miss private details. Trace shares no room ID or chat history.',
                     ),
                     actions: [
                       TextButton(
@@ -801,6 +802,14 @@ class _AppearanceCard extends StatelessWidget {
                   settings.setOnlineGifs(true);
                 }
               },
+            ),
+          if (settings.onlineGifs)
+            SwitchListTile(
+              key: const Key('online-stickers-switch'),
+              title: const Text('Suggest stickers instead of GIFs'),
+              subtitle: const Text('Search one GIPHY collection per phrase.'),
+              value: settings.onlineStickers,
+              onChanged: settings.setOnlineStickers,
             ),
           _AppearanceSlider(
             key: const Key('sticker-size-slider'),

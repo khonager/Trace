@@ -1190,8 +1190,10 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     );
     final source = _online;
     if (source == null) return offline;
+    final stickers = AppearanceScope.maybeOf(context)?.onlineStickers ?? false;
     return OnlineGifStrip(
-      key: ValueKey((room, source)),
+      key: ValueKey((room, source, stickers)),
+      stickers: stickers,
       source: source,
       controller: _composerController,
       edits: _userEdits,
@@ -1202,7 +1204,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         unawaited(
           _sendPickedMedia(
             room,
-            MediaSearchKind.gif,
+            stickers ? MediaSearchKind.sticker : MediaSearchKind.gif,
             () async => (
               name: 'giphy.gif',
               media: DownloadedMedia(bytes: bytes, mimeType: 'image/gif'),

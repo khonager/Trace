@@ -6,12 +6,25 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-// Never accept identifiers, numbers, URLs, mixed-case secrets or a whole
-// multi-word message. This conservative heuristic cannot recognize every private word.
-final _phrase = RegExp(r'^[a-zA-ZäöüÄÖÜß]+(?: [a-zA-ZäöüÄÖÜß]+){0,15}$');
-final _keyword = RegExp(r'^[a-zA-ZäöüÄÖÜß][a-zäöüß]{2,17}$');
+// Screen the whole draft before choosing a suffix. Never extract a seemingly
+// safe substring from a URL, account identifier or credential.
+final _space = RegExp(r'\s+');
+final _number = RegExp(r'\p{N}', unicode: true);
+final _letter = RegExp(r'\p{L}', unicode: true);
+final _unsafe = RegExp(
+  r'[@#\/\\_=<>$]|[\p{L}\p{N}]\.[\p{L}\p{N}]|\p{N}{3}|'
+  r'\p{L}\p{N}|\p{N}\p{L}|[\p{Cc}\p{Cf}]',
+  unicode: true,
+);
+final _words = RegExp(
+  r"[\p{L}\p{M}\p{N}]+(?:['’\-][\p{L}\p{M}]+)*",
+  unicode: true,
+);
+final _mixedToken = RegExp(
+  r'[a-z][A-Z].*[a-z][A-Z]|[A-Z][a-z]+[A-Z][a-z]+[A-Z]',
+);
 final _sensitive = RegExp(
-  r'password|passwort|passcode|passkey|passphrase|verification|secret|apikey|'
+  r'bearer|api key|access key|private key|login code|one time|einmalcode|password|passwort|passcode|passkey|passphrase|verification|secret|apikey|'
   r'accesscode|token|geheim|kennwort|privatekey|recovery|mnemonic|'
   r'\b(verify|auth|unlock|security|postcode|telephone|mobile|wallet|bitcoin|'
   r'passport|social|ssn|debit|creditcard|cvv|tfa|zugang|pin|login|code|otp|'
@@ -21,15 +34,36 @@ final _sensitive = RegExp(
   caseSensitive: false,
 );
 
-String? suggestionWord(String draft) {
-  if (draft.length > 120 ||
-      !_phrase.hasMatch(draft) ||
-      _sensitive.hasMatch(draft)) {
+String? suggestionQuery(String draft) {
+  if (draft.isEmpty || draft.length > 4096) {
     return null;
   }
-  final word = draft.split(' ').last;
-  if (word != draft && word != word.toLowerCase()) return null;
-  return _keyword.hasMatch(word) ? word : null;
+  final text = draft.replaceAll(_space, ' ');
+  if (_unsafe.hasMatch(text) || _sensitive.hasMatch(text)) {
+    return null;
+  }
+  final words = _words.allMatches(text).map((m) => m[0]!).toList();
+  if (words.isEmpty ||
+      words.any((word) => word.length > 32 || _mixedToken.hasMatch(word))) {
+    return null;
+  }
+  if (words.where((word) => _number.hasMatch(word)).length > 1) {
+    return null;
+  }
+  var query = '';
+  for (final word in words.reversed) {
+    final candidate = query.isEmpty ? word : '$word $query';
+    if (candidate.length > 50) {
+      break;
+    }
+    query = candidate;
+  }
+  if (query.length < 2 ||
+      !_letter.hasMatch(query) ||
+      _sensitive.hasMatch(query)) {
+    return null;
+  }
+  return query;
 }
 
 typedef GifChoice = ({
@@ -45,9 +79,12 @@ class GifRequest {
   GifRequest(this.httpClient);
   final http.Client httpClient;
   bool closed = false;
+  Duration? retryAfter;
 
   void close() {
-    if (closed) return;
+    if (closed) {
+      return;
+    }
     closed = true;
     httpClient.close();
   }
@@ -98,7 +135,9 @@ class GifSuggestions {
   // Only times are persisted. A shared per-device allowance spans all rooms,
   // account switches and restarts. The provider limit is shared across installs.
   Future<bool> _reserve(GifRequest request) async {
-    if (_reserving || !configured) return false;
+    if (_reserving || !configured) {
+      return false;
+    }
     _reserving = true;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -112,7 +151,15 @@ class GifSuggestions {
           .map(int.parse)
           .where((time) => now - time < 3600000)
           .toList();
-      if (times.length >= 12 || times.any((time) => now - time < 15000)) {
+      if (times.length >= 12) {
+        return false;
+      }
+      if (times.isNotEmpty && now - times.last < 15000) {
+        if (now >= times.last) {
+          request.retryAfter = Duration(
+            milliseconds: 15000 - (now - times.last),
+          );
+        }
         return false;
       }
       return await prefs.setStringList(_budget, [
@@ -178,20 +225,22 @@ class GifSuggestions {
     return uri;
   }
 
-  Future<List<GifChoice>> search(GifRequest request, String word) async {
+  Future<List<GifChoice>> search(
+    GifRequest request,
+    String query, {
+    bool stickers = false,
+  }) async {
     try {
-      if (!_keyword.hasMatch(word) ||
-          _sensitive.hasMatch(word) ||
+      if (suggestionQuery(query) != query ||
           !await _reserve(request) ||
           request.closed) {
         return const [];
       }
-      final uri = Uri.https('api.giphy.com', '/v1/gifs/search', {
-        'api_key': _key,
-        'q': word,
-        'limit': '5',
-        'rating': 'g',
-      });
+      final uri = Uri.https(
+        'api.giphy.com',
+        stickers ? '/v1/stickers/search' : '/v1/gifs/search',
+        {'api_key': _key, 'q': query, 'limit': '5', 'rating': 'g'},
+      );
       final data = await _read(
         request,
         uri,
@@ -228,7 +277,9 @@ class GifSuggestions {
 
   Future<Uint8List?> original(GifRequest request, GifChoice choice) async {
     try {
-      if (!configured) return null;
+      if (!configured) {
+        return null;
+      }
       return await _read(
         request,
         _media(choice.original.toString()),

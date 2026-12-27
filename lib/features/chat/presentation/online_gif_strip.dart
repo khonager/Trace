@@ -39,6 +39,7 @@ class OnlineGifStrip extends StatefulWidget {
   const OnlineGifStrip({
     super.key,
     required this.source,
+    required this.stickers,
     required this.controller,
     required this.edits,
     required this.manualPickerOpen,
@@ -47,6 +48,7 @@ class OnlineGifStrip extends StatefulWidget {
   });
 
   final GifSuggestions source;
+  final bool stickers;
   final TextEditingController controller;
   final Listenable edits;
   final ValueNotifier<bool> manualPickerOpen;
@@ -71,7 +73,15 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     WidgetsBinding.instance.addObserver(this);
     widget.edits.addListener(_edited);
     widget.manualPickerOpen.addListener(_invalidate);
-    widget.controller.addListener(_invalidate);
+    widget.controller.addListener(_draftChanged);
+  }
+
+  void _draftChanged() {
+    // Retain only the displayed row for equivalent edits (e.g. punctuation).
+    if (_last != null && suggestionQuery(widget.controller.text) == _last) {
+      return;
+    }
+    _invalidate();
   }
 
   void _invalidate() {
@@ -79,7 +89,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     _timer?.cancel();
     _request?.close();
     _request = null;
-    if (widget.controller.text.isEmpty) _last = null;
+    _last = null;
     if (_results.isNotEmpty) setState(() => _results = const []);
   }
 
@@ -92,7 +102,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   void dispose() {
     widget.edits.removeListener(_edited);
     widget.manualPickerOpen.removeListener(_invalidate);
-    widget.controller.removeListener(_invalidate);
+    widget.controller.removeListener(_draftChanged);
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _request?.close();
@@ -110,30 +120,54 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   // The edit signal comes from the text field, never from restored drafts,
   // switching rooms, opening settings or rebuilding the chat.
   void _edited() {
-    if (widget.manualPickerOpen.value) return;
+    if (widget.manualPickerOpen.value) {
+      return;
+    }
     _timer?.cancel();
     final generation = _generation;
-    _timer = Timer(const Duration(milliseconds: 900), () async {
-      if (!_visible(generation)) return;
-      final value = widget.controller.value;
-      if (!value.composing.isCollapsed ||
-          !value.selection.isCollapsed ||
-          value.selection.end != value.text.length) {
-        return;
-      }
-      final word = suggestionWord(value.text);
-      if (word == null || word == _last) return;
-      _last = word;
-      final request = _request = widget.source.request();
-      final choices = await widget.source.search(request, word);
-      if (_visible(generation) && choices.isNotEmpty) {
-        setState(() => _results = choices);
-      }
-    });
+    _timer = Timer(
+      const Duration(milliseconds: 900),
+      () => _search(generation),
+    );
+  }
+
+  Future<void> _search(int generation) async {
+    if (!_visible(generation)) {
+      return;
+    }
+    // Android keyboards can leave the final word composing during a pause.
+    // The user's edit and debounce, not an IME commit, start the search.
+    final value = widget.controller.value;
+    if (!value.selection.isCollapsed) {
+      return;
+    }
+    final query = suggestionQuery(value.text);
+    if (query == null || query == _last) {
+      return;
+    }
+    _last = query;
+    final request = _request = widget.source.request();
+    final choices = await widget.source.search(
+      request,
+      query,
+      stickers: widget.stickers,
+    );
+    if (!_visible(generation)) {
+      return;
+    }
+    final delay = request.retryAfter;
+    if (delay != null) {
+      _last = null;
+      _timer = Timer(delay, () => _search(generation));
+    } else if (choices.isNotEmpty) {
+      setState(() => _results = choices);
+    }
   }
 
   Future<void> _preview(GifChoice choice) async {
-    if (!_results.contains(choice)) return;
+    if (!_results.contains(choice)) {
+      return;
+    }
     final request = _request = widget.source.request();
     final bytes = widget.source.original(request, choice);
     final selected = await showModalBottomSheet<Uint8List>(
@@ -180,7 +214,9 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
                               ? null
                               : () => Navigator.pop(context, data),
                           icon: const Icon(Icons.send_rounded),
-                          label: const Text('Send GIF'),
+                          label: Text(
+                            widget.stickers ? 'Send sticker' : 'Send GIF',
+                          ),
                         ),
                       ],
                     ),

@@ -9,9 +9,10 @@ class AppearanceSettings extends ChangeNotifier {
   AppearanceSettings({GifSuggestions? gifSource})
     : gifSource = gifSource ?? GifSuggestions.device;
   final GifSuggestions gifSource;
-  // Keep consent for the old multi-word-only policy separate.
-  static const _onlineConsent = 'onlineGifsIncludingSingleWords';
+  // Keep consent for the old single-keyword policy separate.
+  static const _onlineConsent = 'onlineGifsPhraseConsentV1';
   bool onlineGifs = false;
+  bool onlineStickers = false;
   static const _prefix = 'appearance.v1.';
   final Map<String, Object> _pending = {};
   Timer? _writeTimer;
@@ -34,6 +35,7 @@ class AppearanceSettings extends ChangeNotifier {
         .clamp(0.0, 72.0);
     mediaSuggestions =
         preferences.getBool('${_prefix}mediaSuggestions') ?? false;
+    onlineStickers = preferences.getBool("${_prefix}onlineStickers") ?? false;
     onlineGifs =
         mediaSuggestions &&
         gifSource.configured &&
@@ -79,6 +81,9 @@ class AppearanceSettings extends ChangeNotifier {
     unawaited(flush().catchError((Object _) {}));
   }
 
+  void setOnlineStickers(bool value) =>
+      _setBool("onlineStickers", value, (enabled) => onlineStickers = enabled);
+
   void setSeparateGroups(bool value) =>
       _setBool('separateGroups', value, (value) => separateGroups = value);
 
@@ -93,6 +98,7 @@ class AppearanceSettings extends ChangeNotifier {
     chatPeekWidth = 28;
     mediaSuggestions = false;
     onlineGifs = false;
+    onlineStickers = false;
     separateGroups = false;
     useProfileBackground = true;
     backgroundBlur = 48;
@@ -102,6 +108,7 @@ class AppearanceSettings extends ChangeNotifier {
       'chatPeekWidth': chatPeekWidth,
       'mediaSuggestions': mediaSuggestions,
       _onlineConsent: onlineGifs,
+      "onlineStickers": onlineStickers,
       'separateGroups': separateGroups,
       'useProfileBackground': useProfileBackground,
       'backgroundBlur': backgroundBlur,

@@ -463,7 +463,13 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
       }
       expect(calls, isEmpty);
-      for (final word in ['Test', 'Random']) {
+      for (final word in [
+        'Test',
+        'Random',
+        'Happy dancing cats',
+        'Wie schön ist DAS',
+        'Hello 世界',
+      ]) {
         await tester.enterText(field, word);
         await tester.pump(const Duration(milliseconds: 899));
         expect(calls, isEmpty);
@@ -485,6 +491,10 @@ void main() {
           expect((image.image as MemoryImage).bytes, gif);
         }
         expect(client.sentName, isNull);
+        await tester.enterText(field, '$word!! ');
+        await tester.pump(const Duration(seconds: 1));
+        expect(calls, hasLength(3));
+        expect(find.byKey(const Key('online-gifs')), findsOneWidget);
         await tester.enterText(field, '');
         await tester.pump();
         expect(find.byKey(const Key('online-gifs')), findsNothing);
@@ -510,7 +520,7 @@ void main() {
       ]);
       expect(calls.first.queryParameters, {
         'api_key': 'dedicated',
-        'q': 'quokka',
+        'q': 'a quokka',
         'rating': 'g',
         'limit': '5',
       });
@@ -540,6 +550,36 @@ void main() {
       expect(client.sentBytes, gif);
       expect(manual.downloads, 0);
       expect(tester.widget<TextField>(field).controller!.text, 'a quokka');
+      calls.clear();
+      await tester.enterText(field, 'a quokka jumps');
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls, isEmpty);
+      await tester.enterText(field, 'a quokka jumps high!');
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls, isEmpty);
+      now = now.add(const Duration(seconds: 16));
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pump();
+      expect(calls.first.queryParameters['q'], 'a quokka jumps high');
+      expect(calls, hasLength(3));
+      calls.clear();
+      settings.setOnlineStickers(true);
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      now = now.add(const Duration(seconds: 16));
+      await tester.enterText(field, 'Hallo,   du schöne Welt!');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(calls.first.path, '/v1/stickers/search');
+      expect(calls.first.queryParameters['q'], 'Hallo du schöne Welt');
+      expect(find.byKey(const Key('online-gif-0')), findsOneWidget);
+      settings.setOnlineGifs(false);
+      await tester.pumpAndSettle();
+      calls.clear();
+      await tester.enterText(field, 'a private draft');
+      await tester.pump(const Duration(seconds: 18));
+      expect(calls, isEmpty);
+      expect(find.byKey(const Key('media-ideas')), findsOneWidget);
       await tester.enterText(field, '');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('online-gifs')), findsNothing);
@@ -651,7 +691,10 @@ void main() {
         await tester.pump();
       }
     }
-    expect(calls.map((u) => u.queryParameters['q']), ['test', 'random']);
+    expect(calls.map((u) => u.queryParameters['q']), [
+      'example test',
+      'example random',
+    ]);
     expect(find.byKey(const Key('online-gifs')), findsNothing);
     expect(find.byKey(const Key('media-ideas')), findsOneWidget);
     expect(manual.searches, 0);

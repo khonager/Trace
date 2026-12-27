@@ -5,11 +5,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/gif_suggestions.dart';
 
 void main() {
-  test('only one eligible literal word can leave a draft', () {
-    expect(suggestionWord('a quokka'), 'quokka');
-    expect(suggestionWord('ein würfel'), 'würfel');
+  test('bounded phrases preserve language, case and ordinary short edits', () {
+    expect(suggestionQuery('a quokka'), 'a quokka');
+    expect(
+      suggestionQuery('  Wie   schön,\n ist DAS?! 😊 '),
+      'Wie schön ist DAS',
+    );
+    expect(
+      suggestionQuery("Hey, let's go nach Köln!"),
+      "Hey let's go nach Köln",
+    );
+    expect(suggestionQuery('mañana 你好 Привет'), 'mañana 你好 Привет');
+    expect(suggestionQuery('OK!'), 'OK');
+    expect(suggestionQuery('Hi I'), 'Hi I');
+    final long =
+        'Today I was out in the sunshine enjoying a beautiful walk in the park and now I am so excited about the weekend with my favourite people!';
+    expect(suggestionQuery(long)!.length, lessThanOrEqualTo(50));
+    expect(
+      suggestionQuery(long),
+      endsWith('the weekend with my favourite people'),
+    );
+    expect(suggestionQuery('my password is hidden $long'), isNull);
+    expect(suggestionQuery('ein würfel'), 'ein würfel');
     for (final text in ['test', 'Test', 'Random', 'Quokka', 'würfel']) {
-      expect(suggestionWord(text), text);
+      expect(suggestionQuery(text), text);
     }
     for (final text in [
       'Code',
@@ -27,15 +46,23 @@ void main() {
       'a' * 121,
       'my password',
       'an otp',
-      'a UserName',
-      'hello Joe',
+      'x',
+      '  ',
+      '...',
+      'Bearer abcdef',
+      'example.org hello',
+      'a very long access key',
+      'key: abc',
+      'sk-test_abc',
+      '12 34 56',
+      'Please log in with 123456',
       'my email here',
       '1234 something',
       'see https://example.org',
       'hello @name:example.org',
-      'a veryveryveryverylongword',
+      'a veryveryveryveryveryveryveryveryverylongword',
     ]) {
-      expect(suggestionWord(text), isNull);
+      expect(suggestionQuery(text), isNull);
     }
   });
   test(

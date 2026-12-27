@@ -311,6 +311,7 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({
       'appearance.v1.onlineGifs': true,
+      'appearance.v1.onlineGifsIncludingSingleWords': true,
       'appearance.v1.mediaSuggestions': true,
     });
     final appearance = AppearanceSettings(
@@ -348,6 +349,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('even in encrypted chats'), findsOneWidget);
+      expect(find.textContaining('50 characters'), findsWidgets);
       expect(appearance.onlineGifs, isFalse);
       await tester.tap(find.text(allow ? 'Allow online GIFs' : 'Keep offline'));
       await tester.pumpAndSettle();
