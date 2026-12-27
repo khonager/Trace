@@ -32,20 +32,21 @@ jobs:
       - name: Check signing configuration
         id: signing
         env:
-          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
-          IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
-          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD != '' }}
+          IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 != '' }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY != '' }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
         run: |
           ready=true
-          for key in IOS_DISTRIBUTION_P12_BASE64 IOS_PROFILE_BASE64 ASC_PRIVATE_KEY ASC_ISSUER_ID ASC_KEY_ID; do
-            if [[ -z "${!key}" ]]; then
+          for key in IOS_DISTRIBUTION_P12_BASE64 IOS_CERTIFICATE_PASSWORD IOS_PROFILE_BASE64 ASC_PRIVATE_KEY ASC_ISSUER_ID ASC_KEY_ID; do
+            if [[ "${!key}" != true ]]; then
               echo "::warning::Missing $key"
               ready=false
             fi
           done
-          if [[ -n "$ASC_PRIVATE_KEY" && -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" ]]; then
+          if [[ "$ASC_PRIVATE_KEY" == true && "$ASC_KEY_ID" == true && "$ASC_ISSUER_ID" == true ]]; then
             echo "api=true" >> "$GITHUB_OUTPUT"
           fi
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
@@ -108,13 +109,14 @@ jobs:
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           plutil -extract DTSDKName raw "$plist"
       - name: Launch Trace on a fresh iPhone simulator
+        timeout-minutes: 30
         run: |
           flutter build ios --simulator --debug --config-only
+          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
+            -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
+            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
-          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination "platform=iOS Simulator,id=$device" \
-            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
           xcrun --sdk macosx swiftc scripts/check-ios-login.swift -o "$RUNNER_TEMP/check-login"
           screen="$RUNNER_TEMP/login.png"
