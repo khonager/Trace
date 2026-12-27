@@ -1254,6 +1254,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
     final draft = _composerController.value;
     var changed = false;
     void trackEdits() {
@@ -1349,7 +1350,15 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Media was not sent: ${_errorText(error)}')),
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 88),
+          content: Text(
+            'Media was not sent: ${_errorText(error)}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _attachmentBusy = false);

@@ -153,10 +153,18 @@ void main() {
         expect(client.sentName, isNull);
         expect(controller.text, draft);
         expect(controller.selection.baseOffset, 2);
+        expect(find.textContaining('Media was not sent'), findsOneWidget);
+        expect(
+          find.byKey(const Key('composer-action-menu')).hitTestable(),
+          findsOneWidget,
+        );
         client.failSend = false;
         await review();
         client.pendingSend = Completer<void>();
-        await _sendPreview(tester);
+        await tester.tap(find.byKey(const Key('send-reviewed-media')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(const Duration(milliseconds: 500));
         expect(controller.text, draft);
         if (sticker) {
           await tester.enterText(field, 'New draft');
