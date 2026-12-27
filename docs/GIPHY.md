@@ -7,6 +7,10 @@ Store each client key in a separate [repository Actions secret](https://github.c
 | Android | `TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY` | `TRACE_GIPHY_SDK_ANDROID_KEY` |
 | iOS | `TRACE_GIPHY_SUGGESTIONS_IOS_KEY` | `TRACE_GIPHY_SDK_IOS_KEY` |
 
+Use `TRACE_GIPHY_API_KEY` for Android's existing manual search. It must differ from both suggestion keys and both SDK keys. The SDK keys go only in the SDK slots.
+
+After updating repository secrets, use the Android workflow's **Check mobile media configuration** job on `unstable`. To run just this check without publishing, use the `check_only` input when available or include `[media-check-only]` in an unstable push message. Check for `present=true`, `separate_from_manual=true` and `separate_from_others=true` on the Android suggestions line. This checks configuration only. It does not validate credentials with the provider. A normal Android workflow run on `unstable` publishes the new configuration.
+
 The build checks for duplicate values across these integrations and the manual key. Each app includes only its platform's client configuration. A rebuild is needed after any key change. Client keys can be recovered from a binary. Never use server credentials. The simulator login smoke check uses no provider keys.
 
 ## Manual draft replacement
