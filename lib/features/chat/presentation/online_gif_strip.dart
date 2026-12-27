@@ -63,6 +63,8 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   GifRequest? _request;
   int _generation = 0;
   String? _last;
+  String? _displayed;
+  String? _editing;
   List<GifChoice> _results = const [];
 
   @override
@@ -75,19 +77,36 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   }
 
   void _draftChanged() {
-    // Retain only the displayed row for equivalent edits (e.g. punctuation).
-    if (_last != null && suggestionQuery(widget.controller.text) == _last) {
+    final query = suggestionQuery(widget.controller.text);
+    if (query == null) {
+      _invalidate();
+      return;
+    }
+    if (query == _editing) return;
+    _editing = query;
+    final displayed = _displayed;
+    if (displayed != null && relatedGifQueries(displayed, query)) {
+      // Cancel obsolete network work independently of the visible row.
+      _cancelSearch();
+      _last = displayed;
       return;
     }
     _invalidate();
+    _editing = query;
   }
 
-  void _invalidate() {
+  void _cancelSearch() {
     _generation++;
     _timer?.cancel();
     _request?.close();
     _request = null;
     _last = null;
+  }
+
+  void _invalidate() {
+    _cancelSearch();
+    _displayed = null;
+    _editing = null;
     if (_results.isNotEmpty) setState(() => _results = const []);
   }
 
@@ -123,8 +142,9 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     }
     _timer?.cancel();
     final generation = _generation;
+    final boundary = RegExp(r'[\s.!?,;:。！？]$').hasMatch(widget.controller.text);
     _timer = Timer(
-      const Duration(milliseconds: 900),
+      Duration(milliseconds: boundary ? 350 : 600),
       () => _search(generation),
     );
   }
@@ -157,7 +177,8 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     if (delay != null) {
       _last = null;
       _timer = Timer(delay, () => _search(generation));
-    } else if (choices.isNotEmpty) {
+    } else {
+      _displayed = choices.isEmpty ? null : query;
       setState(() => _results = choices);
     }
   }
@@ -166,6 +187,9 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     if (!_results.contains(choice)) {
       return;
     }
+    _cancelSearch();
+    _last = _displayed;
+    final generation = _generation;
     final request = _request = widget.source.request();
     final bytes = widget.source.original(request, choice);
     final selected = await showModalBottomSheet<Uint8List>(
@@ -231,7 +255,11 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
       ),
     );
     request.close();
-    if (mounted && selected != null && _results.contains(choice)) {
+    if (mounted &&
+        generation == _generation &&
+        selected != null &&
+        _results.contains(choice)) {
+      _invalidate();
       widget.onSend(selected);
     }
   }

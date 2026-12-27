@@ -398,6 +398,9 @@ void main() {
           calls.add(request.url);
           if (request.url.host == 'api.giphy.com') {
             final query = request.url.queryParameters['q'];
+            if (query == 'a quokka jumps high') {
+              await Future<void>.delayed(const Duration(milliseconds: 400));
+            }
             if (query == 'Offline now') throw http.ClientException('offline');
             if (query == 'Empty result') {
               return http.Response(
@@ -492,7 +495,7 @@ void main() {
         'Hello 世界',
       ]) {
         await tester.enterText(field, word);
-        await tester.pump(const Duration(milliseconds: 899));
+        await tester.pump(const Duration(milliseconds: 599));
         expect(calls, isEmpty);
         await tester.pump(const Duration(milliseconds: 2));
         await tester.pump();
@@ -568,12 +571,25 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(client.sentName, 'giphy.gif');
+      expect(find.byKey(const Key('online-gifs')), findsNothing);
       expect(client.sentBytes, gif);
       expect(manual.downloads, 0);
       expect(tester.widget<TextField>(field).controller!.text, 'a quokka');
       calls.clear();
+      now = now.add(const Duration(seconds: 16));
+      await tester.enterText(field, 'a quokka ');
+      await tester.pump(const Duration(milliseconds: 349));
+      expect(calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 2));
+      await tester.pump();
+      expect(calls, hasLength(3));
+      final row = find.byKey(const Key('online-gifs'));
+      expect(row, findsOneWidget);
+      final previous = tester.widget<Image>(images).image;
+      calls.clear();
       await tester.enterText(field, 'a quokka jumps');
       await tester.pump(const Duration(seconds: 1));
+      expect(tester.widget<Image>(images).image, previous);
       expect(calls, isEmpty);
       await tester.enterText(field, 'a quokka jumps high!');
       await tester.pump(const Duration(seconds: 1));
@@ -582,7 +598,15 @@ void main() {
       await tester.pump(const Duration(seconds: 15));
       await tester.pump();
       expect(calls.first.queryParameters['q'], 'a quokka jumps high');
+      expect(calls, hasLength(1));
+      expect(tester.widget<Image>(images).image, previous);
+      await tester.pump(const Duration(milliseconds: 401));
+      await tester.pump();
       expect(calls, hasLength(3));
+      expect(row, findsOneWidget);
+      await tester.enterText(field, 'Winter snow');
+      await tester.pump();
+      expect(row, findsNothing);
       calls.clear();
       settings.setOnlineStickers(true);
       await tester.pumpAndSettle();

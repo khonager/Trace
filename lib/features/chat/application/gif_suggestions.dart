@@ -167,17 +167,25 @@ bool relevantGifRow(String query, List<dynamic> rows) {
       row['slug'],
       if (tags is List) ...tags,
     ].whereType<String>()) {
-      for (final word in _subjects(field)) {
-        if (terms.contains(word)) return true;
-        if (terms.any(
-          (term) =>
-              term.length >= 4 &&
-              word.length >= 4 &&
-              (word.startsWith(term) || term.startsWith(word)),
-        )) {
-          return true;
-        }
-      }
+      if (_overlaps(terms, field)) return true;
+    }
+  }
+  return false;
+}
+
+bool relatedGifQueries(String displayed, String current) =>
+    _overlaps(_subjects(displayed).toSet(), current);
+
+bool _overlaps(Set<String> terms, String text) {
+  for (final word in _subjects(text)) {
+    if (terms.contains(word)) return true;
+    if (terms.any(
+      (term) =>
+          term.length >= 4 &&
+          word.length >= 4 &&
+          (word.startsWith(term) || term.startsWith(word)),
+    )) {
+      return true;
     }
   }
   return false;
