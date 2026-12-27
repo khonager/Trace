@@ -7,13 +7,55 @@ on:
   pull_request:
     branches: [main, unstable]
   workflow_dispatch:
+    inputs:
+      check_only:
+        description: Check media key separation without building or publishing
+        type: boolean
+        default: false
 
 env:
   FLUTTER_VERSION: "3.41.9"
   JAVA_VERSION: "17"
 
 jobs:
+  media-check:
+    name: Check mobile media configuration
+    if: github.ref == 'refs/heads/unstable' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # Surface configuration separately from simulator and signing results.
+      # Only comparison results enter this step, never the other platform's keys.
+      - name: Check mobile media key separation
+        env:
+          MANUAL_PRESENT: ${{ secrets.TRACE_GIPHY_API_KEY != '' }}
+          SDK_ANDROID_PRESENT: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != '' }}
+          SDK_ANDROID_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_API_KEY }}
+          SDK_ANDROID_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          SUGGESTIONS_ANDROID_PRESENT: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != '' }}
+          SUGGESTIONS_ANDROID_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_API_KEY }}
+          SUGGESTIONS_ANDROID_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          SDK_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != '' }}
+          SDK_IOS_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_API_KEY }}
+          SDK_IOS_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          SUGGESTIONS_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != '' }}
+          SUGGESTIONS_IOS_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_API_KEY }}
+          SUGGESTIONS_IOS_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY }}
+        run: |
+          echo "MANUAL present=$MANUAL_PRESENT"
+          for integration in SDK_ANDROID SUGGESTIONS_ANDROID SDK_IOS SUGGESTIONS_IOS; do
+            present=${integration}_PRESENT
+            manual=${integration}_SEPARATE_FROM_MANUAL
+            others=${integration}_SEPARATE_FROM_OTHERS
+            echo "$integration present=${!present} separate_from_manual=${!manual} separate_from_others=${!others}"
+          done
+
   build:
+    # A diagnostic run must never move dev-latest or access signing material.
+    if: >-
+      inputs.check_only != true &&
+      !(github.ref == 'refs/heads/unstable' && github.event_name == 'push' &&
+        contains(github.event.head_commit.message, '[media-check-only]'))
     name: Build APK
     runs-on: ubuntu-latest
     permissions:
@@ -96,31 +138,6 @@ jobs:
             echo "release_tag=$RELEASE_TAG"
             echo "release_name=$RELEASE_NAME"
           } >> "$GITHUB_OUTPUT"
-
-      # Surface configuration separately from simulator and signing results.
-      # Only comparison results enter this step, never the other platform's keys.
-      - name: Check mobile media key separation
-        if: github.ref == 'refs/heads/unstable' && github.event_name != 'pull_request'
-        env:
-          SDK_ANDROID_PRESENT: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != '' }}
-          SDK_ANDROID_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SDK_ANDROID_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SUGGESTIONS_ANDROID_PRESENT: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != '' }}
-          SUGGESTIONS_ANDROID_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SUGGESTIONS_ANDROID_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SDK_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != '' }}
-          SDK_IOS_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SDK_IOS_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SUGGESTIONS_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != '' }}
-          SUGGESTIONS_IOS_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SUGGESTIONS_IOS_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY }}
-        run: |
-          for integration in SDK_ANDROID SUGGESTIONS_ANDROID SDK_IOS SUGGESTIONS_IOS; do
-            present=${integration}_PRESENT
-            manual=${integration}_SEPARATE_FROM_MANUAL
-            others=${integration}_SEPARATE_FROM_OTHERS
-            echo "$integration present=${!present} separate_from_manual=${!manual} separate_from_others=${!others}"
-          done
 
       - name: Prepare build-time configuration
         env:
