@@ -5,7 +5,7 @@ on:
     paths:
       - 'ios/**'
       - 'lib/features/chat/presentation/giphy_picker.dart'
-      - 'scripts/check-ios-login.swift'
+      - 'scripts/check_ios_login.dart'
       - 'lib/infrastructure/matrix/matrix_database_factory_io.dart'
       - '.github/workflows/testflight.yml'
       - 'scripts/testflight.py'
@@ -111,25 +111,28 @@ jobs:
       - name: Launch Trace on a fresh iPhone simulator
         timeout-minutes: 30
         run: |
-          flutter build ios --simulator --debug --config-only
+          flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
             -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
-          xcrun --sdk macosx swiftc scripts/check-ios-login.swift -o "$RUNNER_TEMP/check-login"
-          screen="$RUNNER_TEMP/login.png"
-          trap 'rm -f "$screen"' EXIT
+          data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
+          marker="$data/tmp/trace-login-ready"
           for attempt in 1 2; do
+            rm -f "$marker"
             xcrun simctl launch "$device" de.khonager.trace
-            sleep 15
-            xcrun simctl io "$device" screenshot "$screen"
-            "$RUNNER_TEMP/check-login" "$screen"
-            xcrun simctl terminate "$device" de.khonager.trace
-            data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
+            for tick in {1..60}; do
+              if [[ -s "$marker" ]]; then break; fi
+              sleep 2
+            done
+            test -s "$marker" || { echo "::error::Matrix login form did not render"; exit 1; }
             test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
+            echo "Matrix login and database verified on launch $attempt"
+            xcrun simctl terminate "$device" de.khonager.trace
           done
+          xcrun simctl shutdown "$device"
       - name: Require distribution credentials
         if: needs.preflight.outputs.ready != 'true'
         run: |
@@ -159,7 +162,7 @@ jobs:
 
       - name: Archive and export signed Runner
         run: |
-          flutter build ipa --dart-define-from-file=.github-build-defines.json --release --no-tree-shake-icons \
+          flutter build ipa --target=lib/main.dart --dart-define-from-file=.github-build-defines.json --release --no-tree-shake-icons \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" \
             --export-options-plist="$HOME/export_options.plist"
 

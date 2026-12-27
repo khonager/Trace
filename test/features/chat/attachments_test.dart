@@ -390,6 +390,7 @@ void main() {
         fixture.lengthInBytes,
       );
       var now = DateTime.utc(2026);
+      final refresh = Completer<void>();
       final provider = GifSuggestions(
         clock: () => now,
         key: 'dedicated',
@@ -399,7 +400,7 @@ void main() {
           if (request.url.host == 'api.giphy.com') {
             final query = request.url.queryParameters['q'];
             if (query == 'a quokka jumps high') {
-              await Future<void>.delayed(const Duration(milliseconds: 400));
+              await refresh.future;
             }
             if (query == 'Offline now') throw http.ClientException('offline');
             if (query == 'Empty result') {
@@ -601,6 +602,9 @@ void main() {
       expect(calls, hasLength(1));
       expect(tester.widget<Image>(images).image, previous);
       await tester.pump(const Duration(milliseconds: 401));
+      expect(tester.widget<Image>(images).image, previous);
+      refresh.complete();
+      await tester.pump();
       await tester.pump();
       expect(calls, hasLength(3));
       expect(row, findsOneWidget);
