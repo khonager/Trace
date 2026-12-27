@@ -1,15 +1,25 @@
 # GIPHY on mobile
 
-Store each client key in a separate [repository Actions secret](https://github.com/khonager/Trace/settings/secrets/actions). Use a different integration for each platform and section.
+Create **two new repository secrets** under [Trace → Settings → Secrets and variables → Actions](https://github.com/khonager/Trace/settings/secrets/actions). Copy the values from the existing GIPHY dashboard entries. These are Android API credentials, separate from the SDK credentials.
 
-| Platform | Automatic search (API) | GIPHY Studio (SDK) |
-| --- | --- | --- |
-| Android | `TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY` | `TRACE_GIPHY_SDK_ANDROID_KEY` |
-| iOS | `TRACE_GIPHY_SUGGESTIONS_IOS_KEY` | `TRACE_GIPHY_SDK_IOS_KEY` |
+| Repository secret | Existing GIPHY entry |
+| --- | --- |
+| `TRACE_GIPHY_ANDROID_MANUAL_API_KEY` | Trace live API |
+| `TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY` | Trace Android API |
 
-Use `TRACE_GIPHY_API_KEY` for Android's existing manual search. It must differ from both suggestion keys and both SDK keys. The SDK keys go only in the SDK slots.
+Leave `TRACE_GIPHY_SDK_ANDROID_KEY` (Trace Android SDK), `TRACE_GIPHY_SDK_IOS_KEY` (Trace iOS SDK) and `TRACE_GIPHY_SUGGESTIONS_IOS_KEY` (Trace iOS API) unchanged.
 
-After updating repository secrets, use the Android workflow's **Check mobile media configuration** job on `unstable`. To run just this check without publishing, use the `check_only` input when available or include `[media-check-only]` in an unstable push message. Check for `present=true`, `separate_from_manual=true` and `separate_from_others=true` on the Android suggestions line. This checks configuration only. It does not validate credentials with the provider. A normal Android workflow run on `unstable` publishes the new configuration.
+The new Android pair takes priority only when both entries are present, differ from one another, and differ from all three other integrations. Otherwise Android falls back to the existing manual `TRACE_GIPHY_API_KEY` if safe and disables automatic searches. The Android workflow ignores the old `TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY` repository secret. Its name remains an internal Dart build setting for compatibility.
+
+### Verify before publishing
+
+Run the [Android workflow](https://github.com/khonager/Trace/actions/workflows/android.yml) on `unstable` with **Check media key separation without building or publishing** selected, or use GitHub CLI.
+
+```sh
+gh workflow run android.yml --repo khonager/Trace --ref unstable -f check_only=true
+```
+
+In **Check mobile media configuration**, look for `ANDROID_PAIR ready=true`. The check reports only presence and separation. It cannot verify dashboard labels, API authorization or provider responses. If dispatch is unavailable, a push to unstable with `[media-check-only]` in its head commit message also skips signing and publication. After verification, a normal Android run on unstable builds and publishes the new configuration.
 
 The build checks for duplicate values across these integrations and the manual key. Each app includes only its platform's client configuration. A rebuild is needed after any key change. Client keys can be recovered from a binary. Never use server credentials. The simulator login smoke check uses no provider keys.
 
@@ -36,7 +46,7 @@ The [iOS](https://github.com/Giphy/giphy-ios-sdk/blob/2.4.0/Docs.md#data-collect
 ### Enable an Android test build
 
 1. In the [GIPHY developer dashboard](https://developers.giphy.com/dashboard/) choose Create an App → API. Request a free beta key specifically for Trace Android opt-in composer GIF suggestions. Describe automatic searches for the last eligible typed word after a pause, including single-word drafts, direct thumbnail requests and explicit preview and send. Confirm that this usage and an independent quota are allowed before provisioning. Use beta keys only for testing. Obtain provider approval before production distribution.
-2. In [Trace Actions secrets](https://github.com/khonager/Trace/settings/secrets/actions) create the repository secret `TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY`. Never use the manual `TRACE_GIPHY_API_KEY` or a key assigned to another platform. Missing and identical keys disable this integration. The key stays out of Git but is recoverable from distributed client binaries. Use only a client key intended for this purpose.
+2. Save the pair and run the check-only workflow above. Never reuse the manual key for suggestions.
 3. In [Android Actions](https://github.com/khonager/Trace/actions/workflows/android.yml) run the workflow on `unstable`. Install the resulting signed Development APK. Go to Settings → Appearance → Suggest GIFs and stickers → Online GIF suggestions. Read the disclosure and opt in. In a synthetic test room type `Test` and pause. Clear the draft and try `Random` at least 15 seconds later. Look for the Powered by GIPHY mark, tap a thumbnail and cancel the preview. Check that the text remains and nothing was sent. Disable online suggestions to return to local results.
 
 ### Data and limits

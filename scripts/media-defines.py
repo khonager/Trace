@@ -12,14 +12,35 @@ os.umask(0o077)
 manual = os.getenv("TRACE_GIPHY_API_KEY", "").strip()
 config = {}
 if platform == "ANDROID":
+    # Accept the new repository secrets as a pair. Preserve the Dart define
+    # names used by the existing clients. Never read the old suggestion secret.
+    primary = os.getenv("TRACE_GIPHY_ANDROID_MANUAL_API_KEY", "").strip()
+    automatic = os.getenv("TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY", "").strip()
+    sdk = os.getenv("TRACE_GIPHY_SDK_ANDROID_KEY", "").strip()
+    checks = ("MANUAL_PRESENT", "AUTOMATIC_PRESENT", "PAIR_DISTINCT",
+              "MANUAL_SEPARATE", "AUTOMATIC_SEPARATE")
+    paired = (
+        primary and automatic and primary != automatic
+        and sdk not in (primary, automatic)
+        and all(os.getenv(flag) == "true" for flag in checks)
+    )
+    if paired:
+        manual = primary
+    elif os.getenv("LEGACY_SEPARATE") == "false" or manual == sdk:
+        manual = ""
+    android_suggestions = automatic if paired else ""
     config["TRACE_GIPHY_API_KEY"] = manual
     config["TRACE_MEDIA_SEARCH_ENDPOINT"] = os.getenv("TRACE_MEDIA_SEARCH_ENDPOINT", "")
 
 keys = {section: f"TRACE_GIPHY_{section}_{platform}_KEY" for section in ("SDK", "SUGGESTIONS")}
-values = [os.getenv(name, "").strip() for name in keys.values()]
+values = {
+    keys["SDK"]: os.getenv(keys["SDK"], "").strip(),
+    keys["SUGGESTIONS"]: (android_suggestions if platform == "ANDROID"
+                          else os.getenv(keys["SUGGESTIONS"], "").strip()),
+}
 for section, name in keys.items():
-    value = os.getenv(name, "").strip()
-    if (not value or value == manual or values.count(value) != 1
+    value = values[name]
+    if (not value or value == manual or values[keys["SDK"]] == values[keys["SUGGESTIONS"]]
             or os.getenv(section + "_REUSED") == "true"):
         print(f"{platform} GIPHY {section} disabled (missing or reused key)")
         continue

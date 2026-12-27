@@ -24,31 +24,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      # Surface configuration separately from simulator and signing results.
-      # Only comparison results enter this step, never the other platform's keys.
-      - name: Check mobile media key separation
+      # Only boolean comparisons enter this job. No checkout or key material.
+      - name: Check Android API key pair
         env:
-          MANUAL_PRESENT: ${{ secrets.TRACE_GIPHY_API_KEY != '' }}
-          SDK_ANDROID_PRESENT: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != '' }}
-          SDK_ANDROID_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SDK_ANDROID_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_SDK_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SUGGESTIONS_ANDROID_PRESENT: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != '' }}
-          SUGGESTIONS_ANDROID_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SUGGESTIONS_ANDROID_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SDK_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != '' }}
-          SDK_IOS_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SDK_IOS_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SDK_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SUGGESTIONS_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != '' }}
-          SUGGESTIONS_IOS_SEPARATE_FROM_MANUAL: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_API_KEY }}
-          SUGGESTIONS_IOS_SEPARATE_FROM_OTHERS: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY && secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY }}
+          MANUAL_PRESENT: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != '' }}
+          AUTOMATIC_PRESENT: ${{ secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != '' }}
+          PAIR_DISTINCT: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY }}
+          MANUAL_SEPARATE: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          AUTOMATIC_SEPARATE: ${{ secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
         run: |
-          echo "MANUAL present=$MANUAL_PRESENT"
-          for integration in SDK_ANDROID SUGGESTIONS_ANDROID SDK_IOS SUGGESTIONS_IOS; do
-            present=${integration}_PRESENT
-            manual=${integration}_SEPARATE_FROM_MANUAL
-            others=${integration}_SEPARATE_FROM_OTHERS
-            echo "$integration present=${!present} separate_from_manual=${!manual} separate_from_others=${!others}"
-          done
+          echo "ANDROID_MANUAL present=$MANUAL_PRESENT separate_from_others=$MANUAL_SEPARATE"
+          echo "ANDROID_AUTOMATIC present=$AUTOMATIC_PRESENT separate_from_others=$AUTOMATIC_SEPARATE"
+          echo "ANDROID_PAIR distinct=$PAIR_DISTINCT"
+          ready=false
+          if [[ "$MANUAL_PRESENT" == true && "$AUTOMATIC_PRESENT" == true &&
+                "$PAIR_DISTINCT" == true && "$MANUAL_SEPARATE" == true &&
+                "$AUTOMATIC_SEPARATE" == true ]]; then
+            ready=true
+          fi
+          echo "ANDROID_PAIR ready=$ready"
 
   build:
     # A diagnostic run must never move dev-latest or access signing material.
@@ -142,10 +136,16 @@ jobs:
       - name: Prepare build-time configuration
         env:
           TRACE_MEDIA_SEARCH_ENDPOINT: ${{ vars.TRACE_MEDIA_SEARCH_ENDPOINT }}
+          TRACE_GIPHY_ANDROID_MANUAL_API_KEY: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY }}
+          TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY: ${{ secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY }}
           TRACE_GIPHY_API_KEY: ${{ secrets.TRACE_GIPHY_API_KEY }}
-          TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
-          SUGGESTIONS_REUSED: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY == secrets.TRACE_GIPHY_SDK_IOS_KEY || secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
           TRACE_GIPHY_SDK_ANDROID_KEY: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY }}
+          MANUAL_PRESENT: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != '' }}
+          AUTOMATIC_PRESENT: ${{ secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != '' }}
+          PAIR_DISTINCT: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY }}
+          MANUAL_SEPARATE: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          AUTOMATIC_SEPARATE: ${{ secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_ANDROID_AUTOMATIC_API_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
+          LEGACY_SEPARATE: ${{ secrets.TRACE_GIPHY_API_KEY != secrets.TRACE_GIPHY_SDK_ANDROID_KEY && secrets.TRACE_GIPHY_API_KEY != secrets.TRACE_GIPHY_SDK_IOS_KEY && secrets.TRACE_GIPHY_API_KEY != secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
           SDK_REUSED: ${{ secrets.TRACE_GIPHY_SDK_ANDROID_KEY == secrets.TRACE_GIPHY_SDK_IOS_KEY || secrets.TRACE_GIPHY_SDK_ANDROID_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
         run: python3 scripts/media-defines.py ANDROID
 
