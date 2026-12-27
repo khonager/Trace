@@ -846,6 +846,9 @@ void main() {
       expect(client.sentBytes!.take(3), [71, 73, 70]);
       expect(tester.widget<TextField>(field).controller!.text, 'Test');
       client.sentName = null;
+      // The send confirmation temporarily covers the Add button.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
       await tester.enterText(field, 'Random');
       await tester.pump();
       await _chooseComposerAction(tester, 'Local stickers');
