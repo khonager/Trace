@@ -2,9 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:trace/features/chat/application/gif_suggestions.dart';
 
 /// Local display preferences. Defaults preserve Trace's original appearance.
 class AppearanceSettings extends ChangeNotifier {
+  AppearanceSettings({GifSuggestions? gifSource})
+    : gifSource = gifSource ?? GifSuggestions.device;
+  final GifSuggestions gifSource;
+  bool onlineGifs = false;
   static const _prefix = 'appearance.v1.';
   final Map<String, Object> _pending = {};
   Timer? _writeTimer;
@@ -27,6 +32,10 @@ class AppearanceSettings extends ChangeNotifier {
         .clamp(0.0, 72.0);
     mediaSuggestions =
         preferences.getBool('${_prefix}mediaSuggestions') ?? false;
+    onlineGifs =
+        mediaSuggestions &&
+        gifSource.configured &&
+        (preferences.getBool('${_prefix}onlineGifs') ?? false);
     separateGroups = preferences.getBool('${_prefix}separateGroups') ?? false;
     useProfileBackground =
         preferences.getBool('${_prefix}useProfileBackground') ?? true;
@@ -54,7 +63,17 @@ class AppearanceSettings extends ChangeNotifier {
   );
 
   void setMediaSuggestions(bool value) {
+    if (!value) setOnlineGifs(false);
     _setBool('mediaSuggestions', value, (value) => mediaSuggestions = value);
+    unawaited(flush().catchError((Object _) {}));
+  }
+
+  void setOnlineGifs(bool value) {
+    _setBool(
+      'onlineGifs',
+      value && gifSource.configured && mediaSuggestions,
+      (enabled) => onlineGifs = enabled,
+    );
     unawaited(flush().catchError((Object _) {}));
   }
 
@@ -71,6 +90,7 @@ class AppearanceSettings extends ChangeNotifier {
     stickerSize = 144;
     chatPeekWidth = 28;
     mediaSuggestions = false;
+    onlineGifs = false;
     separateGroups = false;
     useProfileBackground = true;
     backgroundBlur = 48;
@@ -79,6 +99,7 @@ class AppearanceSettings extends ChangeNotifier {
       'stickerSize': stickerSize,
       'chatPeekWidth': chatPeekWidth,
       'mediaSuggestions': mediaSuggestions,
+      'onlineGifs': onlineGifs,
       'separateGroups': separateGroups,
       'useProfileBackground': useProfileBackground,
       'backgroundBlur': backgroundBlur,

@@ -756,6 +756,43 @@ class _AppearanceCard extends StatelessWidget {
             value: settings.mediaSuggestions,
             onChanged: settings.setMediaSuggestions,
           ),
+          if (settings.mediaSuggestions && settings.gifSource.configured)
+            SwitchListTile(
+              key: const Key('online-gifs-switch'),
+              value: settings.onlineGifs,
+              title: const Text('Online GIF suggestions'),
+              subtitle: const Text(
+                'Send a keyword to GIPHY after a pause, even in encrypted chats.',
+              ),
+              onChanged: (enable) async {
+                if (!enable) {
+                  settings.setOnlineGifs(false);
+                  return;
+                }
+                final agree = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Share keywords with GIPHY?'),
+                    content: const Text(
+                      'As you type, the last eligible word in a multi-word draft may be sent to GIPHY before you send the message. This also applies in encrypted chats. GIPHY can see your IP address and the word, which could be private. Trace sends no room ID or chat history.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Keep offline'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: const Text('Allow online GIFs'),
+                      ),
+                    ],
+                  ),
+                );
+                if (context.mounted && agree == true) {
+                  settings.setOnlineGifs(true);
+                }
+              },
+            ),
           _AppearanceSlider(
             key: const Key('sticker-size-slider'),
             label: 'Sticker size',

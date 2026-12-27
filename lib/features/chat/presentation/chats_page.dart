@@ -1,6 +1,8 @@
 import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'audio_message.dart';
 import 'media_idea_strip.dart';
+import 'online_gif_strip.dart';
+import '../application/gif_suggestions.dart';
 import '../application/media_ideas.dart';
 import 'message_list.dart';
 import 'voice_message_dialog.dart';
@@ -150,6 +152,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   final _recentPicks = <MediaIdea>[];
   String? _recentRoom;
   bool _suggestionsEnabled = false;
+  GifSuggestions? _online;
+  final _userEdits = ValueNotifier<int>(0);
   late final ComposerActionPinStore _composerActionPinStore;
   List<ComposerAction> _pinnedComposerActions = const [];
   double _transitionTravel = 1;
@@ -381,6 +385,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _avatarPromotion.dispose();
     _mobileRailCollapse.dispose();
     _overviewScrollController.dispose();
+    _userEdits.dispose();
     _composerController.dispose();
     super.dispose();
   }
@@ -1043,6 +1048,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     if (_conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
     _drafts[roomId] = value;
+    if (_online != null) _userEdits.value++;
     final client = widget.client;
     if (client == null) return;
     _typingStopTimer?.cancel();
@@ -1146,7 +1152,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       return null;
     }
     final room = _conversations[_activeConversation].id;
-    return MediaIdeaStrip(
+    final offline = MediaIdeaStrip(
       key: ValueKey(room),
       controller: _composerController,
       recent: room == _recentRoom ? _recentPicks : const [],
@@ -1154,6 +1160,28 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         if (_suggestionsEnabled && _inRoom(room)) {
           unawaited(_showSticker(room, idea));
         }
+      },
+    );
+    final source = _online;
+    if (source == null) return offline;
+    return OnlineGifStrip(
+      key: ValueKey((room, source)),
+      source: source,
+      controller: _composerController,
+      edits: _userEdits,
+      offline: offline,
+      onSend: (bytes) {
+        if (_online != source || !_inRoom(room)) return;
+        unawaited(
+          _sendPickedMedia(
+            room,
+            MediaSearchKind.gif,
+            () async => (
+              name: 'giphy.gif',
+              media: DownloadedMedia(bytes: bytes, mimeType: 'image/gif'),
+            ),
+          ),
+        );
       },
     );
   }
@@ -1767,8 +1795,15 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   );
 
   Widget _buildChats(BuildContext context) {
-    _suggestionsEnabled =
-        AppearanceScope.maybeOf(context)?.mediaSuggestions ?? false;
+    final appearance = AppearanceScope.maybeOf(context);
+    _suggestionsEnabled = appearance?.mediaSuggestions ?? false;
+    _online =
+        _suggestionsEnabled &&
+            appearance != null &&
+            appearance.onlineGifs &&
+            appearance.gifSource.configured
+        ? appearance.gifSource
+        : null;
     if (!_suggestionsEnabled ||
         (_recentRoom != null && _locks?.locked(_recentRoom!) == true)) {
       _recentPicks.clear();

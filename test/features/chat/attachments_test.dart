@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:trace/features/chat/application/gif_suggestions.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -130,6 +135,196 @@ void main() {
       findsOneWidget,
     );
     expect(pinStore.actions, [ComposerAction.gifSearch]);
+  });
+
+  testWidgets(
+    'online GIFs require opt-in, an eligible edit and explicit send',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final calls = <Uri>[];
+      final fixture = await rootBundle.load('assets/sparks/lab.gif');
+      final gif = fixture.buffer.asUint8List(
+        fixture.offsetInBytes,
+        fixture.lengthInBytes,
+      );
+      final provider = GifSuggestions(
+        key: 'dedicated',
+        manualKey: 'manual',
+        client: () => MockClient((request) async {
+          calls.add(request.url);
+          if (request.url.host == 'api.giphy.com') {
+            return http.Response(
+              jsonEncode({
+                'data': [
+                  for (final id in ['first', 'second'])
+                    {
+                      'title': id,
+                      'username': 'synthetic',
+                      'images': {
+                        'fixed_width_small_still': {
+                          'url':
+                              'https://media0.giphy.com/$id/still.gif?keep=1',
+                        },
+                        'original': {
+                          'url': 'https://media0.giphy.com/$id/full.gif?keep=1',
+                        },
+                      },
+                    },
+                ],
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response.bytes(
+            gif,
+            200,
+            headers: {'content-type': 'image/gif'},
+          );
+        }),
+      );
+      final settings = AppearanceSettings(gifSource: provider)
+        ..setMediaSuggestions(true);
+      addTearDown(settings.dispose);
+      final manual = _FakeMediaSearch();
+      final client = _AttachmentClient();
+      await _openChat(
+        tester,
+        client: client,
+        picker: () async => null,
+        mediaSearch: manual,
+        settings: settings,
+      );
+      final field = find.byKey(const Key('message-composer-room-1'));
+      await tester.enterText(field, 'some text');
+      await tester.pump(const Duration(seconds: 2));
+      expect(calls, isEmpty);
+      settings.setOnlineGifs(true);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      expect(calls, isEmpty);
+      for (final draft in [
+        'Test',
+        'Random',
+        'secret token',
+        'foo@example.org',
+        'https://example.org',
+        'key 123',
+      ]) {
+        await tester.enterText(field, draft);
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(calls, isEmpty);
+      for (final draft in ['a test', 'a rand', 'a random', 'a quokka']) {
+        await tester.enterText(field, draft);
+        await tester.pump(const Duration(milliseconds: 180));
+      }
+      expect(calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pump();
+      expect(calls.map((url) => url.path), [
+        '/v1/gifs/search',
+        '/first/still.gif',
+        '/second/still.gif',
+      ]);
+      expect(calls.first.queryParameters, {
+        'api_key': 'dedicated',
+        'q': 'quokka',
+        'rating': 'g',
+        'limit': '5',
+      });
+      expect(calls.last.query, 'keep=1');
+      expect(manual.searches, 0);
+      expect(find.byKey(const Key('media-ideas')), findsNothing);
+      expect(find.byKey(const Key('online-gifs')), findsOneWidget);
+      expect(find.bySemanticsLabel('Powered by GIPHY'), findsOneWidget);
+      final first = find.byKey(const Key('online-gif-0'));
+      final images = find.descendant(of: first, matching: find.byType(Image));
+      expect(tester.widget<Image>(images).semanticLabel, 'first');
+      final transient = tester.widget<Image>(images).image;
+      expect(imageCache.containsKey(transient), isFalse);
+      await tester.tap(first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 350)),
+      );
+      await tester.pump();
+      expect(calls.last.path, '/first/full.gif');
+      expect(client.sentName, isNull);
+      await tester.tap(find.byKey(const Key('send-online-gif')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(client.sentName, 'giphy.gif');
+      expect(client.sentBytes, gif);
+      expect(manual.downloads, 0);
+      expect(tester.widget<TextField>(field).controller!.text, 'a quokka');
+      await tester.enterText(field, '');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('online-gifs')), findsNothing);
+    },
+  );
+
+  testWidgets('stale suggestions and 429 cannot consume or block manual search', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var now = DateTime.utc(2026);
+    final calls = <Uri>[];
+    final delayed = Completer<http.Response>();
+    final source = GifSuggestions(
+      key: 'dedicated',
+      manualKey: 'manual',
+      clock: () => now,
+      client: () => MockClient((r) async {
+        calls.add(r.url);
+        if (calls.length == 1) return delayed.future;
+        return http.Response('', 429);
+      }),
+    );
+    final settings = AppearanceSettings(gifSource: source)
+      ..setMediaSuggestions(true)
+      ..setOnlineGifs(true);
+    addTearDown(settings.dispose);
+    final manual = _FakeMediaSearch();
+    await _openChat(
+      tester,
+      client: _AttachmentClient(),
+      picker: () async => null,
+      mediaSearch: manual,
+      settings: settings,
+    );
+    final field = find.byKey(const Key('message-composer-room-1'));
+    for (final word in ['test', 'random', 'random', 'unusual']) {
+      now = now.add(const Duration(seconds: 20));
+      await tester.enterText(field, 'example $word');
+      await tester.pump(const Duration(seconds: 1));
+      if (word == 'test') {
+        await tester.enterText(field, 'example changing');
+        delayed.complete(
+          http.Response(
+            '{"data":[{"images":{"original":{"url":"https://media.giphy.com/1.gif"},"fixed_width_small_still":{"url":"https://media.giphy.com/2.gif"}}}]}',
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+        );
+        await tester.pump();
+      }
+    }
+    expect(calls.map((u) => u.queryParameters['q']), ['test', 'random']);
+    expect(find.byKey(const Key('online-gifs')), findsNothing);
+    expect(find.byKey(const Key('media-ideas')), findsOneWidget);
+    expect(manual.searches, 0);
+    await _chooseComposerAction(tester, 'Search GIFs');
+    await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
+    await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pumpAndSettle();
+    expect(manual.searches, 1);
+    expect(manual.query, 'waves');
+    await tester.pump(const Duration(seconds: 7));
+    expect(calls.length, 2);
   });
 
   testWidgets('phone drafts use no media quota and manual search still works', (

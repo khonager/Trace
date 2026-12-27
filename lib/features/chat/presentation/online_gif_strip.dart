@@ -1,0 +1,240 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../application/gif_suggestions.dart';
+
+// MemoryImage normally registers its bytes in Flutter's global image cache.
+// Only keep this codec alive while it is displayed.
+class _TransientImage extends MemoryImage {
+  const _TransientImage(super.bytes);
+
+  @override
+  void resolveStreamForKey(
+    ImageConfiguration configuration,
+    ImageStream stream,
+    MemoryImage key,
+    ImageErrorListener handleError,
+  ) {
+    if (stream.completer == null) {
+      stream.setCompleter(
+        loadImage(key, PaintingBinding.instance.instantiateImageCodecWithSize),
+      );
+    }
+  }
+}
+
+Widget _attribution() => ColoredBox(
+  color: Colors.white,
+  child: Image.asset(
+    'assets/powered-by-giphy.png',
+    width: 110,
+    height: 24,
+    semanticLabel: 'Powered by GIPHY',
+  ),
+);
+
+class OnlineGifStrip extends StatefulWidget {
+  const OnlineGifStrip({
+    super.key,
+    required this.source,
+    required this.controller,
+    required this.edits,
+    required this.offline,
+    required this.onSend,
+  });
+
+  final GifSuggestions source;
+  final TextEditingController controller;
+  final Listenable edits;
+  final Widget offline;
+  final ValueChanged<Uint8List> onSend;
+
+  @override
+  State<OnlineGifStrip> createState() => _OnlineGifStripState();
+}
+
+class _OnlineGifStripState extends State<OnlineGifStrip>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  GifRequest? _request;
+  int _generation = 0;
+  String? _last;
+  List<GifChoice> _results = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.edits.addListener(_edited);
+    widget.controller.addListener(_invalidate);
+  }
+
+  void _invalidate() {
+    _generation++;
+    _timer?.cancel();
+    _request?.close();
+    _request = null;
+    if (widget.controller.text.isEmpty) _last = null;
+    if (_results.isNotEmpty) setState(() => _results = const []);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _invalidate();
+  }
+
+  @override
+  void dispose() {
+    widget.edits.removeListener(_edited);
+    widget.controller.removeListener(_invalidate);
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _request?.close();
+    super.dispose();
+  }
+
+  bool _visible(int generation) =>
+      mounted &&
+      generation == _generation &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      ModalRoute.of(context)?.isCurrent == true &&
+      TickerMode.valuesOf(context).enabled;
+
+  // The edit signal comes from the text field, never from restored drafts,
+  // switching rooms, opening settings or rebuilding the chat.
+  void _edited() {
+    _timer?.cancel();
+    final generation = _generation;
+    _timer = Timer(const Duration(milliseconds: 900), () async {
+      if (!_visible(generation)) return;
+      final value = widget.controller.value;
+      if (!value.composing.isCollapsed ||
+          !value.selection.isCollapsed ||
+          value.selection.end != value.text.length) {
+        return;
+      }
+      final word = suggestionWord(value.text);
+      if (word == null || word == _last) return;
+      _last = word;
+      final request = _request = widget.source.request();
+      final choices = await widget.source.search(request, word);
+      if (_visible(generation) && choices.isNotEmpty) {
+        setState(() => _results = choices);
+      }
+    });
+  }
+
+  Future<void> _preview(GifChoice choice) async {
+    if (!_results.contains(choice)) return;
+    final request = _request = widget.source.request();
+    final bytes = widget.source.original(request, choice);
+    final selected = await showModalBottomSheet<Uint8List>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _attribution(),
+              if (choice.creator.isNotEmpty)
+                Text(
+                  '@${choice.creator}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              FutureBuilder<Uint8List?>(
+                future: bytes,
+                builder: (context, snapshot) {
+                  final data = snapshot.data;
+                  if (data == null) {
+                    return Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: snapshot.connectionState == ConnectionState.done
+                          ? const Text('GIF unavailable')
+                          : const CircularProgressIndicator(),
+                    );
+                  }
+                  return Image(
+                    image: _TransientImage(data),
+                    height: 184,
+                    fit: BoxFit.contain,
+                    semanticLabel: choice.title,
+                    errorBuilder: (_, _, _) => const Text('GIF unavailable'),
+                    frameBuilder: (context, child, frame, _) => Column(
+                      children: [
+                        child,
+                        FilledButton.icon(
+                          key: const Key('send-online-gif'),
+                          onPressed: frame == null
+                              ? null
+                              : () => Navigator.pop(context, data),
+                          icon: const Icon(Icons.send_rounded),
+                          label: const Text('Send GIF'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    request.close();
+    if (mounted && selected != null && _results.contains(choice)) {
+      widget.onSend(selected);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_results.isEmpty) return widget.offline;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Align(alignment: Alignment.centerLeft, child: _attribution()),
+        SizedBox(
+          height: 66,
+          child: ListView.separated(
+            key: const Key('online-gifs'),
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(bottom: 8),
+            itemCount: _results.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 6),
+            itemBuilder: (context, i) {
+              final item = _results[i];
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  key: Key('online-gif-$i'),
+                  onTap: () => _preview(item),
+                  child: Image(
+                    image: _TransientImage(item.still),
+                    width: 78,
+                    height: 58,
+                    semanticLabel: item.title,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => const SizedBox(
+                      width: 78,
+                      child: Icon(Icons.broken_image_outlined),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}

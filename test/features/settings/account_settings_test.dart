@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/app/matrix_session_controller.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/features/chat/application/attachment_picker.dart';
+import 'package:trace/features/chat/application/gif_suggestions.dart';
 import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:trace/features/settings/application/profile_crop.dart';
 import 'package:trace/features/settings/application/profile_image_store.dart';
@@ -275,7 +276,9 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    final appearance = AppearanceSettings();
+    final appearance = AppearanceSettings(
+      gifSource: GifSuggestions(key: 'dedicated', manualKey: 'manual'),
+    );
     addTearDown(appearance.dispose);
     await tester.pumpWidget(
       MaterialApp(
@@ -289,12 +292,27 @@ void main() {
 
     final toggle = find.byKey(const Key('media-suggestions-switch'));
     await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(appearance.mediaSuggestions, isTrue);
+    final online = find.byKey(const Key('online-gifs-switch'));
+    for (final allow in [false, true]) {
+      await tester.ensureVisible(online);
+      await tester.pumpAndSettle();
+      await tester.tap(online);
+      await tester.pumpAndSettle();
+      expect(appearance.onlineGifs, isFalse);
+      await tester.tap(find.text(allow ? 'Allow online GIFs' : 'Keep offline'));
+      await tester.pumpAndSettle();
+      expect(appearance.onlineGifs, allow);
+    }
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(appearance.mediaSuggestions, isFalse);
+    expect(appearance.onlineGifs, isFalse);
     final stickerSlider = find.descendant(
       of: find.byKey(const Key('sticker-size-slider')),
       matching: find.byType(Slider),
