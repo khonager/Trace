@@ -182,7 +182,7 @@ jobs:
             expected=$(plutil -extract "$key" raw ios/Runner/Info.plist)
             [[ -n "$expected" && $(plutil -extract "$key" raw "$plist") == "$expected" ]]
           done
-          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          codesign -d --xml --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
           python3 - <<'PY'
           import os, pathlib, plistlib
           tmp = pathlib.Path(os.environ['RUNNER_TEMP'])

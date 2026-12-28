@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: trace-macos-development
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   preview:
@@ -53,7 +53,7 @@ jobs:
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$GITHUB_RUN_NUMBER"
           test "$(lipo -archs "$app/Contents/MacOS/Trace")" = arm64
           codesign --verify --deep --strict "$app"
-          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/entitlements.plist"
+          codesign -d --xml --entitlements - "$app" > "$RUNNER_TEMP/entitlements.plist"
           /usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$RUNNER_TEMP/entitlements.plist" | grep -qx true
           open -n "$app"
           sleep 15
