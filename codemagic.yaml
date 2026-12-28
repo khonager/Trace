@@ -24,11 +24,17 @@ workflows:
           #!/bin/bash
           set -euo pipefail
           umask 077
-          [[ "$CM_TRIGGER_SOURCE" == api && "$CM_BRANCH" == ci/trace-codemagic ]]
-          [[ "$(awk '/^version:/ {split($2,v,"[+]"); print v[1]}' pubspec.yaml)" == "$BUILD_NAME" ]]
-          xcodebuild -version | grep -q '^Xcode 27\.'
+          [[ "$CM_TRIGGER_SOURCE" == api && "$CM_BRANCH" == ci/trace-codemagic ]] || { echo "Expected manual ci/trace-codemagic build"; exit 1; }
+          echo "Confirmed manual Trace branch $CM_BRANCH"
+          version="$(awk '/^version:/ {split($2,v,"[+]"); print v[1]}' pubspec.yaml)"
+          [[ "$version" == "$BUILD_NAME" ]] || { echo "Trace version differs from BUILD_NAME"; exit 1; }
+          echo "Confirmed Trace version $version"
+          xcode_info="$(xcodebuild -version)"
+          [[ "$xcode_info" =~ ^Xcode[[:space:]]27[.] ]] || { echo "Expected Xcode 27.x"; exit 1; }
+          printf 'Confirmed %s\n' "${xcode_info%%$'\n'*}"
           export RUNNER_TEMP="$(mktemp -d)"
           echo "RUNNER_TEMP=$RUNNER_TEMP" >> "$CM_ENV"
+          echo "Entering Trace signing preflight"
           python3 scripts/codemagic_trace.py preflight
       - name: Prepare Matrix encryption and test the callback policy
         script: |
