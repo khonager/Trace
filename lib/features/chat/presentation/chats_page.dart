@@ -3457,9 +3457,9 @@ class _ExpandableConversationTitleState
 }
 
 // Only the heavily blurred, room-specific decoration is eligible. Neither
-// messages nor the avatar itself are captured. Release the texture at rest.
-class _MovingBackdrop extends StatefulWidget {
-  const _MovingBackdrop({
+// messages nor the avatar itself are captured. Dispose with the source image.
+class _BlurredBackdrop extends StatefulWidget {
+  const _BlurredBackdrop({
     required super.key,
     required this.child,
     required this.ready,
@@ -3467,10 +3467,10 @@ class _MovingBackdrop extends StatefulWidget {
   final Widget child;
   final bool ready;
   @override
-  State<_MovingBackdrop> createState() => _MovingBackdropState();
+  State<_BlurredBackdrop> createState() => _BlurredBackdropState();
 }
 
-class _MovingBackdropState extends State<_MovingBackdrop> {
+class _BlurredBackdropState extends State<_BlurredBackdrop> {
   final _snapshot = SnapshotController();
 
   @override
@@ -3483,13 +3483,14 @@ class _MovingBackdropState extends State<_MovingBackdrop> {
   Widget build(BuildContext context) {
     final progress = _PaneMotion.of(context)?.progress;
     if (kIsWeb || progress == null) return widget.child;
-    final moving = widget.ready && progress > 0 && progress < 1;
-    _snapshot.allowSnapshotting = moving;
+    // Keep just the resolved static decoration for the lifetime of its
+    // room and source. Animated images and sharp backgrounds stay live.
+    _snapshot.allowSnapshotting = widget.ready;
     // These decorations use tiny 8/16 px thumbnails at a large blur radius.
-    // Use one sample per two logical pixels during the short slide.
+    // Use one sample per two logical pixels for the blur.
     final media = MediaQuery.of(context);
     return MediaQuery(
-      data: moving ? media.copyWith(devicePixelRatio: 0.5) : media,
+      data: widget.ready ? media.copyWith(devicePixelRatio: 0.5) : media,
       child: SnapshotWidget(
         controller: _snapshot,
         mode: SnapshotMode.permissive,
@@ -3531,6 +3532,65 @@ class _ConversationBackground extends StatelessWidget {
       );
     }
 
+    Widget decorate(
+      BuildContext context,
+      Widget child,
+      int? frame,
+      bool synchronous,
+    ) {
+      return _BlurredBackdrop(
+        key: ValueKey((
+          conversation.id,
+          profileAsset,
+          profileMediaUri,
+          profileUrl,
+          appearance?.backgroundBlur,
+        )),
+        ready:
+            frame == 0 &&
+            (appearance?.backgroundBlur ?? 48) >= 16 &&
+            (profileAsset != null || profileMediaUri != null),
+        child: Opacity(
+          opacity: 0.88,
+          child: ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(
+              sigmaX: appearance?.backgroundBlur ?? 48,
+              sigmaY: appearance?.backgroundBlur ?? 48,
+              tileMode: ui.TileMode.clamp,
+            ),
+            child: Transform.scale(
+              scale: 1.42,
+              child: ColorFiltered(
+                colorFilter: const ColorFilter.matrix([
+                  1.27545,
+                  -0.25025,
+                  -0.0252,
+                  0,
+                  0,
+                  -0.07455,
+                  1.09975,
+                  -0.0252,
+                  0,
+                  0,
+                  -0.07455,
+                  -0.25025,
+                  1.3248,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                ]),
+                child: RotatedBox(quarterTurns: 1, child: child),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final anchoredPageLeft =
@@ -3560,100 +3620,47 @@ class _ConversationBackground extends StatelessWidget {
                         Theme.of(context).colorScheme.surfaceContainerHigh,
                       ),
                     ),
-                    _MovingBackdrop(
-                      key: ValueKey((
-                        conversation.id,
-                        profileAsset,
-                        profileMediaUri,
-                        appearance?.backgroundBlur,
-                      )),
-                      ready:
-                          (appearance?.backgroundBlur ?? 48) >= 16 &&
-                          (profileAsset != null ||
-                              (profileMediaUri != null &&
-                                  cachedMediaThumbnail(profileMediaUri) !=
-                                      null)),
-                      child: Opacity(
-                        opacity: 0.88,
-                        child: ImageFiltered(
-                          imageFilter: ui.ImageFilter.blur(
-                            sigmaX: appearance?.backgroundBlur ?? 48,
-                            sigmaY: appearance?.backgroundBlur ?? 48,
-                            tileMode: ui.TileMode.clamp,
-                          ),
-                          child: Transform.scale(
-                            scale: 1.42,
-                            child: ColorFiltered(
-                              colorFilter: const ColorFilter.matrix([
-                                1.27545,
-                                -0.25025,
-                                -0.0252,
-                                0,
-                                0,
-                                -0.07455,
-                                1.09975,
-                                -0.0252,
-                                0,
-                                0,
-                                -0.07455,
-                                -0.25025,
-                                1.3248,
-                                0,
-                                0,
-                                0,
-                                0,
-                                0,
-                                1,
-                                0,
-                              ]),
-                              child: RotatedBox(
-                                quarterTurns: 1,
-                                child: profileAsset != null
-                                    ? Image.asset(
-                                        profileAsset,
-                                        key: Key(
-                                          'conversation-background-image-${conversation.id}',
-                                        ),
-                                        fit: BoxFit.cover,
-                                        alignment: Alignment.topCenter,
-                                        cacheWidth: 8,
-                                        cacheHeight: 8,
-                                        filterQuality: FilterQuality.medium,
-                                      )
-                                    : profileMediaUri != null
-                                    ? _MatrixMediaBackgroundImage(
-                                        key: ValueKey(
-                                          'matrix-background-${conversation.id}',
-                                        ),
-                                        imageKey: Key(
-                                          'conversation-background-image-${conversation.id}',
-                                        ),
-                                        uri: profileMediaUri,
-                                        load: onLoadMediaThumbnail,
-                                        cachedBytes: cachedMediaThumbnail(
-                                          profileMediaUri,
-                                        ),
-                                      )
-                                    : Image.network(
-                                        profileUrl.toString(),
-                                        key: Key(
-                                          'conversation-background-image-${conversation.id}',
-                                        ),
-                                        fit: BoxFit.cover,
-                                        alignment: Alignment.topCenter,
-                                        filterQuality: FilterQuality.low,
-                                        errorBuilder: (_, _, _) => ColoredBox(
-                                          color: Theme.of(
-                                            context,
-                                          ).colorScheme.surfaceContainerHigh,
-                                        ),
-                                      ),
-                              ),
+                    profileAsset != null
+                        ? Image.asset(
+                            profileAsset,
+                            frameBuilder: decorate,
+                            key: Key(
+                              'conversation-background-image-${conversation.id}',
+                            ),
+                            fit: BoxFit.cover,
+                            alignment: Alignment.topCenter,
+                            cacheWidth: 8,
+                            cacheHeight: 8,
+                            filterQuality: FilterQuality.medium,
+                          )
+                        : profileMediaUri != null
+                        ? _MatrixMediaBackgroundImage(
+                            key: ValueKey(
+                              'matrix-background-${conversation.id}',
+                            ),
+                            imageKey: Key(
+                              'conversation-background-image-${conversation.id}',
+                            ),
+                            uri: profileMediaUri,
+                            frameBuilder: decorate,
+                            load: onLoadMediaThumbnail,
+                            cachedBytes: cachedMediaThumbnail(profileMediaUri),
+                          )
+                        : Image.network(
+                            profileUrl.toString(),
+                            frameBuilder: decorate,
+                            key: Key(
+                              'conversation-background-image-${conversation.id}',
+                            ),
+                            fit: BoxFit.cover,
+                            alignment: Alignment.topCenter,
+                            filterQuality: FilterQuality.low,
+                            errorBuilder: (_, _, _) => ColoredBox(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.surfaceContainerHigh,
                             ),
                           ),
-                        ),
-                      ),
-                    ),
                     ColoredBox(
                       color: Theme.of(
                         context,
@@ -3674,12 +3681,14 @@ class _MatrixMediaBackgroundImage extends StatefulWidget {
   const _MatrixMediaBackgroundImage({
     super.key,
     required this.imageKey,
+    required this.frameBuilder,
     required this.uri,
     required this.load,
     required this.cachedBytes,
   });
 
   final Key imageKey;
+  final ImageFrameBuilder frameBuilder;
   final Uri uri;
   final Future<Uint8List> Function(Uri) load;
   final Uint8List? cachedBytes;
@@ -3738,6 +3747,7 @@ class _MatrixMediaBackgroundImageState
           : Image.memory(
               bytes,
               key: widget.imageKey,
+              frameBuilder: widget.frameBuilder,
               fit: BoxFit.cover,
               alignment: Alignment.topCenter,
               gaplessPlayback: true,
