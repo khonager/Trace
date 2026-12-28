@@ -10,14 +10,17 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as desktop;
 Future<matrix.DatabaseApi> openMatrixDatabase({
   String profileId = 'default',
 }) async {
-  if (!Platform.isAndroid && !Platform.isIOS && !Platform.isLinux) {
+  if (!Platform.isAndroid &&
+      !Platform.isIOS &&
+      !Platform.isLinux &&
+      !Platform.isMacOS) {
     throw UnsupportedError(
-      'Trace currently ships its Matrix database for Android, iOS, and Linux.',
+      'Trace currently ships its Matrix database for Android, iOS, macOS, and Linux.',
     );
   }
 
-  final supportDirectory = Platform.isIOS
-      ? await _iosMatrixDirectory()
+  final supportDirectory = Platform.isIOS || Platform.isMacOS
+      ? await _appleMatrixDirectory()
       : await getApplicationSupportDirectory();
   await supportDirectory.create(recursive: true);
   final safeProfileId = profileId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
@@ -51,7 +54,7 @@ Future<matrix.DatabaseApi> openMatrixDatabase({
   );
 }
 
-Future<Directory> _iosMatrixDirectory() async {
+Future<Directory> _appleMatrixDirectory() async {
   const storage = MethodChannel('de.khonager.trace/storage');
   final root = await storage.invokeMethod<String>('prepareMatrixStorage');
   if (root == null || root.isEmpty) {

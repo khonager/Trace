@@ -1,0 +1,26 @@
+platform :osx, '13.0'
+ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+project 'Runner', 'Debug' => :debug, 'Profile' => :release, 'Release' => :release
+
+settings = File.expand_path('Flutter/ephemeral/Flutter-Generated.xcconfig', __dir__)
+root = File.read(settings)[/^FLUTTER_ROOT=(.+)$/, 1]
+require File.join(root, 'packages', 'flutter_tools', 'bin', 'podhelper')
+flutter_macos_podfile_setup
+target 'Runner' do
+  use_frameworks!
+  flutter_install_all_macos_pods __dir__
+  target 'RunnerTests' do
+    inherit! :search_paths
+  end
+end
+post_install do |installer|
+  installer.pods_project.targets.each do |target|
+    flutter_additional_macos_build_settings(target)
+    target.build_configurations.each do |config|
+      config.build_settings['ARCHS'] = 'arm64'
+      if config.build_settings['MACOSX_DEPLOYMENT_TARGET'].to_f < 13
+        config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '13.0'
+      end
+    end
+  end
+end

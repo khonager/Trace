@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:trace/core/secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 
 enum LockMethod { device, biometric, passcode, password, pattern }
@@ -26,11 +26,10 @@ class LockController extends ChangeNotifier {
     Future<String?> Function()? read,
     Future<void> Function(String)? write,
     Future<bool> Function(bool)? authenticateDevice,
-  }) : _read = read ?? (() => const FlutterSecureStorage().read(key: _key)),
+  }) : _read = read ?? (() => traceSecureStorage.read(key: _key)),
        _write =
            write ??
-           ((value) =>
-               const FlutterSecureStorage().write(key: _key, value: value)),
+           ((value) => traceSecureStorage.write(key: _key, value: value)),
        _authenticateDevice =
            authenticateDevice ??
            ((biometric) => LocalAuthentication().authenticate(

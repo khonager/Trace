@@ -1,0 +1,4 @@
+PRODUCT_NAME = Trace
+PRODUCT_BUNDLE_IDENTIFIER = de.khonager.trace.macos.dev
+PRODUCT_COPYRIGHT = Copyright © Khonager
+ARCHS = arm64

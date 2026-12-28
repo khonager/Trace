@@ -6,6 +6,7 @@ import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:trace/core/secure_storage.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -14,7 +15,7 @@ class MatrixSessionController extends ChangeNotifier
   MatrixSessionController(
     this.client, {
     this.installationTrust,
-    FlutterSecureStorage secureStorage = const FlutterSecureStorage(),
+    FlutterSecureStorage secureStorage = traceSecureStorage,
     Future<MatrixClientPort> Function(String profileId)? clientFactory,
   }) : _secureStorage = secureStorage,
        _clientFactory = clientFactory;

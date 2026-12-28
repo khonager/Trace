@@ -1,0 +1,92 @@
+name: macOS Development
+on:
+  push:
+    branches: [unstable]
+    paths:
+      - 'macos/**'
+      - 'lib/**'
+      - 'pubspec.*'
+      - 'assets/**'
+      - 'scripts/*macos*'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trace-macos-development
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    if: github.repository == 'khonager/Trace' && github.ref == 'refs/heads/unstable'
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check dedicated macOS distribution configuration
+        env:
+          IDENTITY: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          NOTARY: ${{ secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER_ID != '' && secrets.MACOS_NOTARY_PRIVATE_KEY != '' }}
+        run: echo "Developer ID configured=$IDENTITY notarization configured=$NOTARY"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+      - run: bash scripts/prepare-macos.sh
+      - name: Verify crypto startup, login, SQLite and Keychain on relaunch
+        run: bash scripts/test-macos.sh
+      - name: Build the release entry point and launch the extracted app
+        run: |
+          version=$(awk '/^version: / {split($2,a,"[+]");print a[1]}' pubspec.yaml)
+          flutter build macos --release --target=lib/main.dart --no-tree-shake-icons \
+            --build-name="$version" --build-number="$GITHUB_RUN_NUMBER"
+          zip=Trace-macOS-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/Trace.app "$zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/verify"
+          app="$RUNNER_TEMP/verify/Trace.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = de.khonager.trace.macos.dev
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$GITHUB_RUN_NUMBER"
+          test "$(lipo -archs "$app/Contents/MacOS/Trace")" = arm64
+          codesign --verify --deep --strict "$app"
+          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/entitlements.plist"
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$RUNNER_TEMP/entitlements.plist" | grep -qx true
+          open -n "$app"
+          sleep 15
+          pgrep -x Trace >/dev/null
+          swift -e 'import AppKit; guard NSRunningApplication.runningApplications(withBundleIdentifier: "de.khonager.trace.macos.dev").contains(where: { $0.isFinishedLaunching && !$0.isTerminated }) else {exit(1)}'
+          echo "Verified extracted Trace launch"
+          shasum -a 256 "$zip" > "$zip.sha256"
+          jq -n --arg version "$version-dev.$GITHUB_RUN_NUMBER" --arg commit "$GITHUB_SHA" \
+            --arg file "$zip" --arg hash "$(cut -d ' ' -f1 "$zip.sha256")" \
+            '{version:$version,commit:$commit,file:$file,sha256:$hash,platform:"macos",architecture:"arm64",minimumOS:"13.0",bundleId:"de.khonager.trace.macos.dev",signing:"ad-hoc",notarized:false}' > Trace-macOS-arm64.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Trace-macOS-arm64
+          path: Trace-macOS-arm64.*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: preview
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Trace-macOS-arm64
+      - name: Publish macOS Development preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c Trace-macOS-arm64.zip.sha256
+          version=$(jq -er .version Trace-macOS-arm64.json)
+          gh release create "macos-v$version" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "Trace macOS Development $version" \
+            --notes "Apple Silicon, macOS 13+. Unsigned preview (ad-hoc only), without Developer ID or notarization. Gatekeeper may block launch. Use only disposable test accounts. Commit $GITHUB_SHA." \
+            Trace-macOS-arm64.zip Trace-macOS-arm64.zip.sha256 Trace-macOS-arm64.json

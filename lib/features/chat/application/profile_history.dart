@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:trace/core/secure_storage.dart';
 
 class ProfileHistoryEntry {
   const ProfileHistoryEntry({
@@ -43,7 +43,7 @@ class ProfileHistoryStore extends ChangeNotifier {
     Future<void> Function(String)? write,
   }) {
     final key = 'trace.profile_history.v1.$account';
-    const storage = FlutterSecureStorage();
+    const storage = traceSecureStorage;
     _write = write ?? (value) => storage.write(key: key, value: value);
     ready = (read ?? () => storage.read(key: key))().then((encoded) {
       if (encoded != null) {
