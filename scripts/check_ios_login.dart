@@ -1,7 +1,9 @@
 // Debug-only simulator entry point. The archive explicitly targets lib/main.dart.
 import 'dart:io';
 
+import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
+import 'package:trace/core/secure_storage.dart';
 import 'package:trace/app/matrix_session_controller.dart';
 import 'package:trace/app/trace_app.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
@@ -13,7 +15,22 @@ Future<void> main() async {
     WidgetsFlutterBinding.ensureInitialized();
     final client = _FixtureClient();
     final controller = MatrixSessionController(client);
+    void mark(String name) => File(
+      '${Directory.systemTemp.path}/fixture-$name',
+    ).writeAsStringSync('ok');
+    controller.addListener(() {
+      if (controller.actionError != null) mark('error');
+      if (!controller.busy) mark('idle');
+    });
     await controller.initialize();
+    AppLinks().uriLinkStream.listen((uri) {
+      mark('dart');
+      if (uri.path.isEmpty &&
+          uri.queryParameters.containsKey('loginToken') &&
+          uri.queryParameters.containsKey('state')) {
+        mark('shape');
+      }
+    });
     runTraceApp(controller);
     if (mode.readAsStringSync() == 'start') {
       await WidgetsBinding.instance.endOfFrame;
@@ -90,6 +107,13 @@ class _FixtureClient implements MatrixClientPort {
     required Uri homeserver,
     required Uri callback,
   }) async {
+    if (await traceSecureStorage.containsKey(
+      key: 'pending_ios_matrix_sso_v1',
+    )) {
+      File(
+        '${Directory.systemTemp.path}/fixture-keychain',
+      ).writeAsStringSync('ok');
+    }
     return Uri.http(
       '127.0.0.1:18748',
       '/_matrix/client/v3/login/sso/redirect',

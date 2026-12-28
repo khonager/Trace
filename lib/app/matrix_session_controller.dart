@@ -74,7 +74,7 @@ class MatrixSessionController extends ChangeNotifier
       ? IosMatrixSso(_secureStorage)
       : null;
   final AppLinks _appLinks = AppLinks();
-  StreamSubscription<Uri>? _linkSubscription;
+  StreamSubscription<void>? _linkSubscription;
   List<MatrixSavedProfile> _savedProfiles = const [];
   String _activeProfileId = 'default';
   String? _returnProfileId;
@@ -122,13 +122,16 @@ class MatrixSessionController extends ChangeNotifier
     await _checkInstallation();
     _snapshot = client.current;
     await _rememberCurrentAccount();
-    _linkSubscription = _appLinks.uriLinkStream.listen(
-      _handleLoginCallback,
-      onError: (Object error) {
-        _actionError = 'Could not read the Matrix sign-in callback.';
-        if (!_disposed) notifyListeners();
-      },
-    );
+    // Serialize URL delivery so a second callback cannot race a Keychain read.
+    _linkSubscription = _appLinks.uriLinkStream
+        .asyncMap(_handleLoginCallback)
+        .listen(
+          null,
+          onError: (Object error) {
+            _actionError = 'Could not read the Matrix sign-in callback.';
+            if (!_disposed) notifyListeners();
+          },
+        );
     // On iOS app_links delivers the initial URL through this same stream.
     if (_iosSso != null) {
       notifyListeners();
