@@ -178,6 +178,25 @@ jobs:
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$BUILD_NAME" ]]
           [[ $(plutil -extract CFBundleVersion raw "$plist") == "$BUILD_NUMBER" ]]
+          for key in NSCameraUsageDescription NSPhotoLibraryUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
+            expected=$(plutil -extract "$key" raw ios/Runner/Info.plist)
+            [[ -n "$expected" && $(plutil -extract "$key" raw "$plist") == "$expected" ]]
+          done
+          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          profile = plistlib.loads((tmp / 'profile.plist').read_bytes())['Entitlements']
+          signed = plistlib.loads((tmp / 'signed.plist').read_bytes())
+          for key in ('application-identifier', 'com.apple.developer.team-identifier'):
+              if not signed.get(key) or signed[key] != profile[key]:
+                  raise SystemExit('Signed app identity mismatch')
+          if signed.get('get-task-allow') or any(k not in profile for k in signed):
+              raise SystemExit('Unexpected signed capability')
+          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 12:
+              raise SystemExit('Build must supersede rejected 12.1')
+          print('Verified privacy strings, distribution entitlements and team identity')
+          PY
           sdk=$(plutil -extract DTSDKName raw "$plist")
           [[ "$sdk" =~ ^iphoneos([0-9]+) && ${BASH_REMATCH[1]} -ge 26 ]]
           echo "Verified de.khonager.trace $BUILD_NAME ($BUILD_NUMBER) SDK $sdk"

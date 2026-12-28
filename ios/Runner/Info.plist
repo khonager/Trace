@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>The photo picker can use your camera to take a photo for a chat attachment. Choosing an existing photo does not require camera access.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Trace uses your microphone to record voice messages and make calls.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
