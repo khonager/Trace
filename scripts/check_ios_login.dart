@@ -14,13 +14,17 @@ Future<void> main() async {
   if (mode.existsSync()) {
     WidgetsFlutterBinding.ensureInitialized();
     final client = _FixtureClient();
-    final controller = MatrixSessionController(client);
+    final controller = _FixtureController(client);
     void mark(String name) => File(
       '${Directory.systemTemp.path}/fixture-$name',
     ).writeAsStringSync('ok');
     controller.addListener(() {
       if (controller.actionError != null) mark('error');
       if (!controller.busy) mark('idle');
+      if (controller.busy) {
+        final idle = File('${Directory.systemTemp.path}/fixture-idle');
+        if (idle.existsSync()) idle.deleteSync();
+      }
     });
     await controller.initialize();
     AppLinks().uriLinkStream.listen((uri) {
@@ -83,8 +87,27 @@ Future<void> main() async {
   }
 }
 
-// This adapter never contacts Matrix. The real button, system browser,
-// Keychain, iOS scene and session controller handle the round trip.
+// Avoid Safari's first-run UI on unattended simulators. Only the browser is
+// substituted. The host dispatches the response with simctl openurl through
+// the actual app registration, SceneDelegate, Keychain and Matrix controller.
+class _FixtureController extends MatrixSessionController {
+  _FixtureController(super.client);
+  @override
+  Future<bool> openLoginBrowser(Uri url) async {
+    if (url.host != '127.0.0.1' || url.port != 18748) return false;
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await client.getUrl(url);
+      request.followRedirects = false;
+      final response = await request.close();
+      await response.drain<void>();
+      return response.statusCode == 200;
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
 class _FixtureClient implements MatrixClientPort {
   @override
   MatrixClientSnapshot get current =>

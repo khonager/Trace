@@ -111,14 +111,14 @@ jobs:
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           plutil -extract DTSDKName raw "$plist"
       - name: Launch Trace on a fresh iPhone simulator
-        timeout-minutes: 45
+        timeout-minutes: 22
         run: |
           flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
             -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | sort_by(if .name | contains("SE") then 0 elif .name | endswith("e") then 1 elif .name | contains("Pro") then 3 else 2 end) | .[0].udid')
-          trap 'xcrun simctl shutdown "$device" || true' EXIT
+          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
           data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
@@ -135,7 +135,15 @@ jobs:
             echo "Matrix login and database verified on launch $attempt"
             xcrun simctl terminate "$device" de.khonager.trace
           done
-          python3 scripts/check_ios_callback.py "$device" "$data"
+      - name: Verify native warm and cold login callbacks
+        timeout-minutes: 11
+        run: |
+          data=$(xcrun simctl get_app_container "$SIMULATOR_ID" de.khonager.trace data)
+          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data"
+      - name: Stop test simulator
+        if: always() && env.SIMULATOR_ID != ''
+        timeout-minutes: 2
+        run: xcrun simctl shutdown "$SIMULATOR_ID"
       - name: Require distribution credentials
         if: needs.preflight.outputs.ready != 'true'
         run: |

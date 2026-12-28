@@ -1,4 +1,4 @@
-"""Local simulator only. Safari requests our fixture, simctl confirms the URL."""
+"""Local simulator only. The test browser requests our fixture, simctl confirms the URL."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from pathlib import Path
@@ -34,7 +34,7 @@ def sim(action, argument='de.khonager.trace'):
     try:
         status = subprocess.run(['xcrun', 'simctl', action, device, argument],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=180).returncode
+                                timeout=90).returncode
     except subprocess.TimeoutExpired:
         sys.exit(f'Simulator {action} timed out')
     if status:
@@ -49,18 +49,20 @@ with ThreadingHTTPServer(('127.0.0.1', 18748), Provider) as provider:
             marker.unlink(missing_ok=True)
         mode.write_text('start')
         sim('launch')
-        deadline = time.monotonic() + 150
-        while not provider.target and time.monotonic() < deadline:
+        deadline = time.monotonic() + 75
+        while (not provider.target or not (tmp / 'fixture-idle').exists()) and time.monotonic() < deadline:
             time.sleep(1)
         if not provider.target:
             sys.exit('Browser did not reach local SSO fixture')
         print(f'{launch} local browser request, Keychain present={(tmp / "fixture-keychain").exists()}', flush=True)
+        if not (tmp / 'fixture-idle').exists() or not (tmp / 'fixture-keychain').exists():
+            sys.exit('SSO state was not ready')
         mode.write_text('resume')
         if launch == 'cold':
             sim('terminate')
         callback = provider.target + '&loginToken=sim-fixture'
         sim('openurl', callback)
-        for _ in range(150):
+        for _ in range(90):
             if result.exists():
                 break
             time.sleep(1)
@@ -76,4 +78,4 @@ with ThreadingHTTPServer(('127.0.0.1', 18748), Provider) as provider:
         if result.read_text() != 'accepted\n':
             sys.exit('Unexpected Matrix exchange or replay')
         sim('terminate')
-        print(f'Verified {launch} browser callback and single exchange', flush=True)
+        print(f'Verified {launch} native callback and single exchange', flush=True)

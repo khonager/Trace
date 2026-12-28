@@ -160,6 +160,10 @@ class MatrixSessionController extends ChangeNotifier
     );
   }
 
+  @protected
+  Future<bool> openLoginBrowser(Uri url) =>
+      launchUrl(url, mode: LaunchMode.externalApplication);
+
   Future<void> beginSso(String homeserver) async {
     await _perform(() async {
       final homeserverUri = normalizeHomeserver(homeserver);
@@ -172,7 +176,7 @@ class MatrixSessionController extends ChangeNotifier
             homeserver: homeserverUri,
             callback: callback,
           );
-          if (await launchUrl(loginUrl, mode: LaunchMode.externalApplication)) {
+          if (await openLoginBrowser(loginUrl)) {
             return;
           }
         } catch (_) {
@@ -195,7 +199,7 @@ class MatrixSessionController extends ChangeNotifier
         key: 'pending_sso_homeserver',
         value: homeserverUri.toString(),
       );
-      if (!await launchUrl(loginUrl, mode: LaunchMode.externalApplication)) {
+      if (!await openLoginBrowser(loginUrl)) {
         throw Exception('Could not open the browser for Matrix sign-in.');
       }
     });
