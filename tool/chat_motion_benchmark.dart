@@ -11,10 +11,8 @@ void main() {
   final binding = LiveTestWidgetsFlutterBinding()
     ..framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
   testWidgets('sample real list to room frames', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
+    await binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => binding.setSurfaceSize(null));
     await tester.pumpWidget(const TraceApp());
     await tester.pumpAndSettle();
     final frames = <FrameTiming>[];
@@ -43,6 +41,11 @@ void main() {
 
     for (var pass = 0; pass < 7; pass++) {
       await tester.pump(const Duration(milliseconds: 160));
+      expect(
+        tester.getSize(find.byKey(const Key('chat-workspace'))).width,
+        390,
+      );
+      expect(row.hitTestable(), findsOneWidget);
       frames.clear();
       final watch = Stopwatch()..start();
       await tester.tap(row);
@@ -68,6 +71,7 @@ void main() {
         const Offset(320, 0),
       );
       await tester.pumpAndSettle();
+      expect(row.hitTestable(), findsOneWidget);
     }
     report('warm', warm);
     debugPrint(
