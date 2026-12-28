@@ -111,13 +111,14 @@ jobs:
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           plutil -extract DTSDKName raw "$plist"
       - name: Launch Trace on a fresh iPhone simulator
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
             -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | sort_by(if .name | contains("SE") then 0 elif .name | endswith("e") then 1 elif .name | contains("Pro") then 3 else 2 end) | .[0].udid')
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
           data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
@@ -135,7 +136,6 @@ jobs:
             xcrun simctl terminate "$device" de.khonager.trace
           done
           python3 scripts/check_ios_callback.py "$device" "$data"
-          xcrun simctl shutdown "$device"
       - name: Require distribution credentials
         if: needs.preflight.outputs.ready != 'true'
         run: |
