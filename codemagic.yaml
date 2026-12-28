@@ -43,7 +43,36 @@ workflows:
           umask 077
           flutter precache --ios
           flutter pub get --enforce-lockfile
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          for tool in curl shasum pod jq xcrun xcode-project; do
+            command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
+          done
+          xcrun --find simctl
+          # Keep both rustup and Cargo scoped to this Apple Silicon build.
+          export CARGO_HOME="$RUNNER_TEMP/cargo"
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          installer="$RUNNER_TEMP/rustup-init"
+          curl --proto '=https' --tlsv1.2 -fsS --retry 2 --max-time 120 \
+            https://static.rust-lang.org/rustup/archive/1.28.2/aarch64-apple-darwin/rustup-init -o "$installer"
+          printf '%s  %s\n' 20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5 "$installer" | shasum -a 256 -c -
+          chmod 700 "$installer"
+          rust_version=1.93.1
+          targets=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios)
+          "$installer" -y --no-modify-path --profile minimal --default-toolchain "$rust_version"
+          rustup target add "${targets[@]}"
+          # flutter_vodozemac 0.7.1 CargoKit calls rustup run stable explicitly.
+          ln -s "$(rustc --print sysroot)" "$RUSTUP_HOME/toolchains/stable-aarch64-apple-darwin"
+          toolchains=$(rustup toolchain list)
+          grep -E '^stable-aarch64-apple-darwin( |$)' <<< "$toolchains"
+          compiler=$(rustup run stable rustc --version)
+          [[ "$compiler" == "rustc $rust_version "* ]]
+          echo "$compiler"
+          rustup run stable cargo --version
+          installed=$(rustup target list --installed --toolchain stable)
+          for target in "${targets[@]}"; do
+            grep -Fx "$target" <<< "$installed"
+          done
+          printf 'CARGO_HOME=%s\nRUSTUP_HOME=%s\nPATH=%s\n' "$CARGO_HOME" "$RUSTUP_HOME" "$PATH" >> "$CM_ENV"
           flutter test --no-pub test/app/ios_matrix_sso_test.dart test/app/matrix_session_controller_test.dart test/app/restored_session_test.dart
       - name: Build simulator entry point
         script: |
@@ -60,7 +89,7 @@ workflows:
           #!/bin/bash
           set -euo pipefail
           umask 077
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name == "iPhone 17")][0].udid')
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))] | sort_by(.name != "iPhone 17") | .[0].udid')
           trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
