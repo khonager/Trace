@@ -30,8 +30,6 @@
 	<string>NSApplication</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record voice messages and use the microphone in calls.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Use the camera during video calls.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -21,7 +21,7 @@ concurrency:
 jobs:
   preview:
     if: github.repository == 'khonager/Trace' && github.ref == 'refs/heads/unstable'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
