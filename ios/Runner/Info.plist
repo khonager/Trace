@@ -2,6 +2,19 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>de.khonager.trace.login</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>trace</string>
+			</array>
+		</dict>
+	</array>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>The photo picker can use your camera to take a photo for a chat attachment. Choosing an existing photo does not require camera access.</string>
 	<key>NSMicrophoneUsageDescription</key>

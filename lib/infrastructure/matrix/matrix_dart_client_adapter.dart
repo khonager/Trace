@@ -141,6 +141,13 @@ final class MatrixDartClientAdapter
       _publish();
     } catch (error) {
       _connectionPhase = MatrixConnectionPhase.signedOut;
+      if (request is SsoLoginRequest) {
+        final failure = Exception(
+          'Matrix browser sign-in failed. Start sign-in again.',
+        );
+        _publishError(failure);
+        throw failure;
+      }
       _publishError(error);
       rethrow;
     }

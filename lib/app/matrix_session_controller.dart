@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:trace/app/installation_trust.dart';
 
 import 'package:app_links/app_links.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:trace/app/ios_matrix_sso.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:trace/core/secure_storage.dart';
@@ -67,6 +69,10 @@ class MatrixSessionController extends ChangeNotifier
   bool _busy = false;
   String? _actionError;
   bool _disposed = false;
+  late final IosMatrixSso? _iosSso =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
+      ? IosMatrixSso(_secureStorage)
+      : null;
   final AppLinks _appLinks = AppLinks();
   StreamSubscription<Uri>? _linkSubscription;
   List<MatrixSavedProfile> _savedProfiles = const [];
@@ -112,6 +118,10 @@ class MatrixSessionController extends ChangeNotifier
       _activeProfileId = storedActive;
     }
     _bindClient();
+    await client.initialize();
+    await _checkInstallation();
+    _snapshot = client.current;
+    await _rememberCurrentAccount();
     _linkSubscription = _appLinks.uriLinkStream.listen(
       _handleLoginCallback,
       onError: (Object error) {
@@ -119,10 +129,11 @@ class MatrixSessionController extends ChangeNotifier
         if (!_disposed) notifyListeners();
       },
     );
-    await client.initialize();
-    await _checkInstallation();
-    _snapshot = client.current;
-    await _rememberCurrentAccount();
+    // On iOS app_links delivers the initial URL through this same stream.
+    if (_iosSso != null) {
+      notifyListeners();
+      return;
+    }
     try {
       final initialLink = await _appLinks.getInitialLink();
       if (initialLink != null) await _handleLoginCallback(initialLink);
@@ -149,6 +160,24 @@ class MatrixSessionController extends ChangeNotifier
   Future<void> beginSso(String homeserver) async {
     await _perform(() async {
       final homeserverUri = normalizeHomeserver(homeserver);
+      final ios = _iosSso;
+      if (ios != null) {
+        if (client.current.isLoggedIn) return;
+        final callback = await ios.start(homeserverUri, _activeProfileId);
+        try {
+          final loginUrl = await client.createSsoLoginUrl(
+            homeserver: homeserverUri,
+            callback: callback,
+          );
+          if (await launchUrl(loginUrl, mode: LaunchMode.externalApplication)) {
+            return;
+          }
+        } catch (_) {
+          // Do not surface the URL, state or provider response.
+        }
+        await ios.clear();
+        throw Exception('Could not open Matrix sign-in. Try again.');
+      }
       final callbackBase = kIsWeb
           ? Uri.base.replace(query: '', fragment: '')
           : Uri.parse('trace://login');
@@ -170,6 +199,26 @@ class MatrixSessionController extends ChangeNotifier
   }
 
   Future<void> _handleLoginCallback(Uri uri) async {
+    final ios = _iosSso;
+    if (ios != null) {
+      if (_disposed || client.current.isLoggedIn || _busy) return;
+      try {
+        await _perform(() async {
+          final request = await ios.consume(uri, _activeProfileId);
+          if (request == null || _disposed || client.current.isLoggedIn) return;
+          await client.login(request);
+          final userId = client.current.account?.userId;
+          if (userId != null) await installationTrust?.remember(userId);
+          needsSessionConfirmation = false;
+          _addingProfile = false;
+          await _rememberCurrentAccount();
+        });
+      } catch (_) {
+        _actionError = 'Matrix browser sign-in failed. Start sign-in again.';
+        if (!_disposed) notifyListeners();
+      }
+      return;
+    }
     final token = uri.queryParameters['loginToken'];
     if (token == null || token.isEmpty || client.current.isLoggedIn) return;
     final pendingHomeserver =
@@ -199,6 +248,7 @@ class MatrixSessionController extends ChangeNotifier
     required String password,
   }) async {
     await _perform(() async {
+      await _iosSso?.clear();
       final homeserverUri = normalizeHomeserver(homeserver, user: user);
       await client.login(
         PasswordLoginRequest(
@@ -269,6 +319,7 @@ class MatrixSessionController extends ChangeNotifier
     String profileId, {
     bool persistSelection = true,
   }) async {
+    await _iosSso?.clear();
     final factory = _clientFactory;
     if (factory == null) throw Exception('Profile switching is unavailable.');
     _snapshot = const MatrixClientSnapshot.starting();

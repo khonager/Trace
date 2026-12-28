@@ -6,6 +6,8 @@ on:
       - 'ios/**'
       - 'lib/features/chat/presentation/giphy_picker.dart'
       - 'scripts/check_ios_login.dart'
+      - 'scripts/check_ios_callback.py'
+      - 'lib/app/ios_matrix_sso.dart'
       - 'lib/infrastructure/matrix/matrix_database_factory_io.dart'
       - '.github/workflows/testflight.yml'
       - 'scripts/testflight.py'
@@ -114,7 +116,7 @@ jobs:
           flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
-            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
+            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
@@ -132,6 +134,7 @@ jobs:
             echo "Matrix login and database verified on launch $attempt"
             xcrun simctl terminate "$device" de.khonager.trace
           done
+          python3 scripts/check_ios_callback.py "$device" "$data"
           xcrun simctl shutdown "$device"
       - name: Require distribution credentials
         if: needs.preflight.outputs.ready != 'true'
@@ -178,6 +181,7 @@ jobs:
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$BUILD_NAME" ]]
           [[ $(plutil -extract CFBundleVersion raw "$plist") == "$BUILD_NUMBER" ]]
+          [[ $(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist") == trace ]]
           for key in NSCameraUsageDescription NSPhotoLibraryUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
             expected=$(plutil -extract "$key" raw ios/Runner/Info.plist)
             [[ -n "$expected" && $(plutil -extract "$key" raw "$plist") == "$expected" ]]
@@ -186,6 +190,10 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, plistlib
           tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          info = plistlib.loads((tmp / 'verified/Payload/Runner.app/Info.plist').read_bytes())
+          if info.get('FlutterDeepLinkingEnabled') is not False:
+              raise SystemExit('Flutter must not route SSO callbacks as pages')
+          print('Verified signed trace callback scheme and app_links routing')
           profile = plistlib.loads((tmp / 'profile.plist').read_bytes())['Entitlements']
           signed = plistlib.loads((tmp / 'signed.plist').read_bytes())
           for key in ('application-identifier', 'com.apple.developer.team-identifier'):

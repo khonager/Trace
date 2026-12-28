@@ -1,10 +1,36 @@
 // Debug-only simulator entry point. The archive explicitly targets lib/main.dart.
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:trace/app/matrix_session_controller.dart';
+import 'package:trace/app/trace_app.dart';
+import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/main.dart' as trace;
 
 Future<void> main() async {
+  final mode = File('${Directory.systemTemp.path}/fixture-mode');
+  if (mode.existsSync()) {
+    WidgetsFlutterBinding.ensureInitialized();
+    final client = _FixtureClient();
+    final controller = MatrixSessionController(client);
+    await controller.initialize();
+    runTraceApp(controller);
+    if (mode.readAsStringSync() == 'start') {
+      await WidgetsBinding.instance.endOfFrame;
+      void press(Element element) {
+        final widget = element.widget;
+        if (widget is OutlinedButton &&
+            widget.key == const Key('matrix-sso-button')) {
+          widget.onPressed!();
+          return;
+        }
+        element.visitChildElements(press);
+      }
+
+      WidgetsBinding.instance.rootElement!.visitChildElements(press);
+    }
+    return;
+  }
   await trace.main();
   final binding = WidgetsBinding.instance;
   for (var attempt = 0; attempt < 120; attempt++) {
@@ -38,4 +64,52 @@ Future<void> main() async {
     }
     await Future<void>.delayed(const Duration(milliseconds: 500));
   }
+}
+
+// This adapter never contacts Matrix. The real button, system browser,
+// Keychain, iOS scene and session controller handle the round trip.
+class _FixtureClient implements MatrixClientPort {
+  @override
+  MatrixClientSnapshot get current =>
+      const MatrixClientSnapshot(phase: MatrixConnectionPhase.signedOut);
+  @override
+  Stream<MatrixClientSnapshot> get snapshots => const Stream.empty();
+  @override
+  Stream<MatrixVerificationPort> get verificationRequests =>
+      const Stream.empty();
+  @override
+  Stream<MatrixRoomKeyRequestPort> get roomKeyRequests => const Stream.empty();
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<void> setForeground(bool foreground) async {}
+  @override
+  Future<void> close() async {}
+  @override
+  Future<Uri> createSsoLoginUrl({
+    required Uri homeserver,
+    required Uri callback,
+  }) async {
+    return Uri.http(
+      '127.0.0.1:18748',
+      '/_matrix/client/v3/login/sso/redirect',
+      {'redirectUrl': callback.toString()},
+    );
+  }
+
+  @override
+  Future<void> login(MatrixLoginRequest request) async {
+    final ok =
+        request is SsoLoginRequest &&
+        request.homeserver == Uri.parse('https://matrix.org') &&
+        request.loginToken == 'sim-fixture';
+    await File('${Directory.systemTemp.path}/fixture-result').writeAsString(
+      ok ? 'accepted\n' : 'invalid\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

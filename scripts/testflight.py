@@ -48,12 +48,17 @@ def main():
             if attrs["expired"] or attrs["processingState"] not in ("VALID", "PROCESSING"):
                 continue
             print(f"Existing Trace {version} ({attrs['version']}) {attrs['processingState']}")
+            # Build 15.1 and earlier did not register the iOS SSO callback.
+            # Report their current distribution state but permit this upgrade.
+            if attrs["processingState"] == "VALID" and version == "0.1.0" and int(attrs["version"].split(".")[0]) <= 15:
+                internal(build)
+                continue
             if attrs["processingState"] == "VALID" and internal(build):
                 print("An internal build is already available. Skipping upload.")
                 return
             sys.exit("Review the current build in TestFlight before uploading another.")
         major = max([int(b["attributes"]["version"].split(".")[0]) for b in builds] + [0])
-        number = max(major + 1, int(os.environ["GITHUB_RUN_NUMBER"]), int(os.environ["BASE"]))
+        number = max(16, major + 1, int(os.environ["GITHUB_RUN_NUMBER"]), int(os.environ["BASE"]))
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"number={number}.{os.environ['GITHUB_RUN_ATTEMPT']}", file=out)
         return
