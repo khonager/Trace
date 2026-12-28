@@ -1,0 +1,138 @@
+# Manual only. No webhook, schedule, external beta or App Store review.
+workflows:
+  trace-internal:
+    name: Trace iOS internal TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 55
+    integrations:
+      app_store_connect: app-store-connect
+    environment:
+      flutter: 3.41.9
+      xcode: '27.0'
+      ios_signing:
+        certificates:
+          - codemagic_distribution
+      vars:
+        BUILD_NAME: '0.1.0'
+    scripts:
+      - name: Check Trace app, build history and exact signing identity
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          [[ "$CM_TRIGGER_SOURCE" == api && "$CM_BRANCH" == ci/trace-codemagic ]]
+          [[ "$(awk '/^version:/ {split($2,v,"[+]"); print v[1]}' pubspec.yaml)" == "$BUILD_NAME" ]]
+          xcodebuild -version | grep -q '^Xcode 27\.'
+          export RUNNER_TEMP="$(mktemp -d)"
+          echo "RUNNER_TEMP=$RUNNER_TEMP" >> "$CM_ENV"
+          python3 scripts/codemagic_trace.py preflight
+      - name: Prepare Matrix encryption and test the callback policy
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          flutter precache --ios
+          flutter pub get --enforce-lockfile
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          flutter test --no-pub test/app/ios_matrix_sso_test.dart test/app/matrix_session_controller_test.dart test/app/restored_session_test.dart
+      - name: Build simulator entry point
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
+          (cd ios && pod install --silent)
+          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
+            -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
+            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
+      - name: Require warm and cold native returns and two real login launches
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name == "iPhone 17")][0].udid')
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
+          data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
+          python3 -u scripts/check_ios_callback.py "$device" "$data"
+          rm -f "$data/tmp/fixture-mode"
+          marker="$data/tmp/trace-login-ready"
+          for attempt in 1 2; do
+            rm -f "$marker"
+            xcrun simctl launch "$device" de.khonager.trace
+            for tick in {1..60}; do
+              if [[ -s "$marker" ]]; then break; fi
+              sleep 2
+            done
+            test -s "$marker" || { echo "::error::Matrix login form did not render"; exit 1; }
+            test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
+            echo "Matrix login and database verified on launch $attempt"
+            xcrun simctl terminate "$device" de.khonager.trace
+          done
+      - name: Export only an internal TestFlight archive
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          xcode-project use-profiles --project ios/Runner.xcodeproj --profile "$RUNNER_TEMP/Trace.mobileprovision"
+          plutil -replace testFlightInternalTestingOnly -bool YES "$HOME/export_options.plist"
+          plutil -replace manageAppVersionAndBuildNumber -bool NO "$HOME/export_options.plist"
+          flutter build ipa --target=lib/main.dart --release --no-tree-shake-icons \
+            --build-name="$BUILD_NAME" --build-number="$TRACE_BUILD_NUMBER" \
+            --export-options-plist="$HOME/export_options.plist"
+      - name: Validate the signed IPA before making it publishable
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          export BUILD_NUMBER="$TRACE_BUILD_NUMBER"
+          shopt -s nullglob
+          ipas=(build/ios/ipa/*.ipa)
+          [[ ${#ipas[@]} == 1 ]]
+          unzip -q "${ipas[0]}" -d "$RUNNER_TEMP/verified"
+          app="$RUNNER_TEMP/verified/Payload/Runner.app"
+          codesign --verify --deep --strict "$app"
+          plist="$app/Info.plist"
+          [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
+          [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$BUILD_NAME" ]]
+          [[ $(plutil -extract CFBundleVersion raw "$plist") == "$BUILD_NUMBER" ]]
+          [[ $(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist") == trace ]]
+          for key in NSCameraUsageDescription NSPhotoLibraryUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
+            expected=$(plutil -extract "$key" raw ios/Runner/Info.plist)
+            [[ -n "$expected" && $(plutil -extract "$key" raw "$plist") == "$expected" ]]
+          done
+          codesign -d --xml --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          info = plistlib.loads((tmp / 'verified/Payload/Runner.app/Info.plist').read_bytes())
+          if info.get('FlutterDeepLinkingEnabled') is not False:
+              raise SystemExit('Flutter must not route SSO callbacks as pages')
+          print('Verified signed trace callback scheme and app_links routing')
+          profile = plistlib.loads((tmp / 'profile.plist').read_bytes())['Entitlements']
+          signed = plistlib.loads((tmp / 'signed.plist').read_bytes())
+          for key in ('application-identifier', 'com.apple.developer.team-identifier'):
+              if not signed.get(key) or signed[key] != profile[key]:
+                  raise SystemExit('Signed app identity mismatch')
+          if signed.get('get-task-allow') or any(k not in profile for k in signed):
+              raise SystemExit('Unexpected signed capability')
+          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 12:
+              raise SystemExit('Build must supersede rejected 12.1')
+          print('Verified privacy strings, distribution entitlements and team identity')
+          PY
+          sdk=$(plutil -extract DTSDKName raw "$plist")
+          [[ "$sdk" =~ ^iphoneos([0-9]+) && ${BASH_REMATCH[1]} -ge 26 ]]
+          echo "Verified de.khonager.trace $BUILD_NAME ($BUILD_NUMBER) SDK $sdk"
+
+          python3 scripts/codemagic_trace.py verify
+          mkdir -p qualified
+          mv "${ipas[0]}" qualified/Trace-internal.ipa
+    artifacts:
+      - qualified/Trace-internal.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        # The upload itself goes to TestFlight. No beta review or external groups.
+        submit_to_testflight: false
+        submit_to_app_store: false
