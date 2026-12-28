@@ -1257,8 +1257,9 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       _canReplaceDraft(room),
     );
     if (!active()) return;
-    if (draft.selection.isValid)
+    if (draft.selection.isValid) {
       _composerController.selection = draft.selection;
+    }
     if (result == null) return;
     await _sendGiphy(room, result.bytes, result.sticker);
   }
