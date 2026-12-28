@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/app/trace_app.dart';
+import 'package:trace/features/lock/lock_widgets.dart';
+import 'package:trace/features/lock/lock_controller.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart';
@@ -592,6 +594,52 @@ void main() {
     expect(find.byKey(const Key('rail-kai')), findsNothing);
     expect(find.byKey(const Key('open-profile-picture-kai')), findsOneWidget);
   });
+
+  testWidgets(
+    'cold and warm avatar flights start at the card and meet the signed-in header',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.padding = const FakeViewPadding(top: 44);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetPadding);
+      final locks = LockController(read: () async => null);
+      addTearDown(locks.dispose);
+      await tester.pumpWidget(
+        LockScope(controller: locks, child: const TraceApp()),
+      );
+      await tester.pumpAndSettle();
+      final avatar = find.byKey(const Key('rail-kai'));
+      final header = find.byKey(const Key('open-profile-picture-kai'));
+      for (var pass = 0; pass < 2; pass++) {
+        final start = tester.getCenter(avatar);
+        await tester.tap(find.byKey(const Key('conversation-row-1')));
+        await tester.pump();
+        expect(tester.getCenter(avatar), start);
+        await tester.pump(const Duration(milliseconds: 16));
+        final first = tester.getCenter(avatar);
+        expect(first.dx, lessThanOrEqualTo(start.dx + 0.1));
+        expect((first - start).distance, lessThan(12));
+        final list = find.byKey(const ValueKey('messages-kai'));
+        final timeline = tester.widget(list);
+        await tester.pump(const Duration(milliseconds: 196));
+        expect(identical(tester.widget(list), timeline), isTrue);
+        expect(
+          (tester.getCenter(avatar) - tester.getCenter(header)).distance,
+          lessThan(2),
+        );
+        await tester.pumpAndSettle();
+        expect(avatar, findsNothing);
+        await tester.drag(
+          find.byKey(const Key('chat-workspace')),
+          const Offset(320, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(avatar), start);
+      }
+    },
+  );
 
   testWidgets('the card avatar moves into the header before handing off', (
     tester,

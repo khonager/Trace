@@ -92,6 +92,7 @@ Future<StudioResult?> openStudio(
   BuildContext context,
   String draft,
   bool Function() active,
+  bool replace,
 ) async {
   final studio = StudioScope.of(context);
   if (!studio.available) {
@@ -103,7 +104,7 @@ Future<StudioResult?> openStudio(
       scrollable: true,
       title: const Text('Open GIPHY?'),
       content: const Text(
-        'GIPHY sees your IP address and collects searches and interactions for analytics, personalization and service operation. Its SDK may store media on this device. This applies even in encrypted chats. Your draft stays here unless you choose to share text for animation.',
+        'GIPHY sees your IP address and collects searches and interactions for analytics, personalization and service operation. Its SDK may store media on this device. This applies even in encrypted chats. Your draft opens as an editable copy. Search or Animate sends the displayed text to GIPHY outside chat encryption. Switching tabs never sends your draft.',
       ),
       actions: [
         TextButton(
@@ -122,7 +123,12 @@ Future<StudioResult?> openStudio(
   }
   return Navigator.of(context).push<StudioResult>(
     MaterialPageRoute(
-      builder: (_) => _Studio(studio: studio, draft: draft, active: active),
+      builder: (_) => _Studio(
+        studio: studio,
+        draft: draft,
+        active: active,
+        replace: replace,
+      ),
     ),
   );
 }
@@ -132,16 +138,20 @@ class _Studio extends StatefulWidget {
     required this.studio,
     required this.draft,
     required this.active,
+    required this.replace,
   });
   final GiphyStudio studio;
   final String draft;
+  final bool replace;
   final bool Function() active;
   @override
   State<_Studio> createState() => _StudioState();
 }
 
 class _StudioState extends State<_Studio> {
-  final _query = TextEditingController();
+  late final _query = TextEditingController(
+    text: widget.draft.characters.take(50).toString(),
+  );
   late final Future<void> _ready = widget.studio.initialize();
   StudioMode _mode = StudioMode.text;
   GiphyContentRequest? _request;
@@ -160,23 +170,24 @@ class _StudioState extends State<_Studio> {
       return;
     }
     FocusScope.of(context).unfocus();
-    _query.clear();
     setState(() {
       _mode = mode;
-      _request = switch (mode) {
-        StudioMode.text => null,
-        StudioMode.emoji => const GiphyContentRequest(
-          mediaType: GiphyMediaType.emoji,
-          requestType: GiphyContentRequestType.emoji,
-          rating: GiphyRating.g,
-        ),
-        StudioMode.gif => GiphyContentRequest.trendingGifs(
-          rating: GiphyRating.g,
-        ),
-        StudioMode.sticker => GiphyContentRequest.trendingStickers(
-          rating: GiphyRating.g,
-        ),
-      };
+      _request = mode != StudioMode.emoji && _query.text.trim().isNotEmpty
+          ? null
+          : switch (mode) {
+              StudioMode.text => null,
+              StudioMode.emoji => const GiphyContentRequest(
+                mediaType: GiphyMediaType.emoji,
+                requestType: GiphyContentRequestType.emoji,
+                rating: GiphyRating.g,
+              ),
+              StudioMode.gif => GiphyContentRequest.trendingGifs(
+                rating: GiphyRating.g,
+              ),
+              StudioMode.sticker => GiphyContentRequest.trendingStickers(
+                rating: GiphyRating.g,
+              ),
+            };
     });
   }
 
@@ -313,7 +324,11 @@ class _StudioState extends State<_Studio> {
                         FilledButton.icon(
                           key: const Key('studio-send'),
                           icon: const Icon(Icons.send_rounded),
-                          label: const Text('Send to chat'),
+                          label: Text(
+                            widget.replace
+                                ? 'Replace draft and send'
+                                : 'Send to chat',
+                          ),
                           onPressed: frame == null
                               ? null
                               : () => Navigator.pop(context, data),
@@ -419,7 +434,7 @@ class _StudioState extends State<_Studio> {
                             suffixIcon: text
                                 ? null
                                 : IconButton(
-                                    tooltip: 'Search GIPHY',
+                                    tooltip: 'Share and search GIPHY',
                                     icon: const Icon(Icons.search),
                                     onPressed: _submit,
                                   ),
@@ -451,11 +466,13 @@ class _StudioState extends State<_Studio> {
                   ),
                 Expanded(
                   child: request == null
-                      ? const Center(
+                      ? Center(
                           child: Padding(
-                            padding: EdgeInsets.all(24),
+                            padding: const EdgeInsets.all(24),
                             child: Text(
-                              'Review the text above. Only the text you share will go to GIPHY for animation.',
+                              text
+                                  ? 'Review the text before sharing it with GIPHY for animation.'
+                                  : 'Search sends the displayed text to GIPHY outside chat encryption.',
                               textAlign: TextAlign.center,
                             ),
                           ),

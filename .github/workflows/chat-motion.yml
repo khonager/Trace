@@ -1,0 +1,31 @@
+name: Chat motion
+on:
+  push:
+    branches: [unstable]
+    paths: ['tool/chat_motion_benchmark.dart', '.github/workflows/chat-motion.yml','lib/features/chat/presentation/chats_page.dart']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+      - name: Compare synthetic phone opens on the same runner
+        run: |
+          mkdir "$RUNNER_TEMP/before"
+          git archive f1eec53e9b57ba0f8763ea55115c3f8cb3122492 | tar -x -C "$RUNNER_TEMP/before"
+          mkdir -p "$RUNNER_TEMP/before/tool"
+          cp tool/chat_motion_benchmark.dart "$RUNNER_TEMP/before/tool/"
+          for tree in "$RUNNER_TEMP/before" "$GITHUB_WORKSPACE"; do
+            cd "$tree"
+            echo "Benchmarking $tree"
+            flutter pub get --enforce-lockfile
+            flutter test --no-pub -r expanded tool/chat_motion_benchmark.dart
+          done

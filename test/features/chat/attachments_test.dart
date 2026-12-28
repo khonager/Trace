@@ -123,6 +123,20 @@ void main() {
         expect(search.searches, 0);
         await tester.enterText(query, edited);
         expect(controller.text, draft);
+        final other = find.byKey(
+          Key(sticker ? 'media-search-gif' : 'media-search-sticker'),
+        );
+        await tester.tap(find.text(sticker ? 'GIFs' : 'Stickers'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(other).controller!.text, edited);
+        await tester.enterText(other, 'A new phrase');
+        await tester.tap(find.text(sticker ? 'Stickers' : 'GIFs'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(query).controller!.text,
+          'A new phrase',
+        );
+        expect(search.searches, 0);
         await tester.tap(find.byKey(const Key('media-search-submit')));
         await tester.pumpAndSettle();
         expect(find.textContaining('outside chat encryption'), findsOneWidget);
@@ -138,6 +152,9 @@ void main() {
           await _chooseComposerAction(tester, label);
           expect(tester.widget<TextField>(query).controller!.text, draft);
           await tester.enterText(query, edited);
+          await tester.tap(find.text(sticker ? 'GIFs' : 'Stickers'));
+          await tester.pumpAndSettle();
+          expect(tester.widget<TextField>(other).controller!.text, edited);
           await tester.tap(find.byKey(const Key('media-search-submit')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('confirm-media-search')));
@@ -179,7 +196,7 @@ void main() {
         }
         client.pendingSend!.complete();
         await tester.pumpAndSettle();
-        expect(client.sentName, sticker ? 'sticker-A-wave.gif' : 'A-wave.gif');
+        expect(client.sentName, sticker ? 'A-wave.gif' : 'sticker-A-wave.gif');
         expect(controller.text, sticker ? 'New draft' : '');
       },
     );
@@ -221,7 +238,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(studio.starts, 1);
       final query = find.byKey(const Key('studio-query'));
-      expect(tester.widget<TextField>(query).controller!.text, isEmpty);
+      expect(tester.widget<TextField>(query).controller!.text, 'Hello fixture');
+      await tester.enterText(query, 'A new phrase');
+      for (final mode in ['GIFs', 'Stickers', 'GIFs', 'Animate text']) {
+        await tester.ensureVisible(find.text(mode));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(mode));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(query).controller!.text,
+          'A new phrase',
+        );
+        expect(studio.requests, isEmpty);
+      }
       await tester.tap(find.text('Use draft'));
       await tester.pump();
       expect(tester.widget<TextField>(query).controller!.text, 'Hello fixture');
@@ -248,14 +277,14 @@ void main() {
         await tester.pump();
         expect(client.sentName, isNull);
         expect(find.text('@fixture'), findsOneWidget);
-        await tester.tap(find.text(send ? 'Send to chat' : 'Cancel'));
+        await tester.tap(find.text(send ? 'Replace draft and send' : 'Cancel'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 550));
         await tester.pump(const Duration(milliseconds: 550));
       }
       expect(client.sentName, 'sticker-giphy.gif');
       expect(client.sentBytes, studio.bytes);
-      expect(tester.widget<TextField>(field).controller!.text, 'Hello fixture');
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
       expect(manual.searches, 0);
       expect(manual.downloads, 0);
     },
@@ -575,7 +604,7 @@ void main() {
       expect(find.byKey(const Key('online-gifs')), findsNothing);
       expect(client.sentBytes, gif);
       expect(manual.downloads, 0);
-      expect(tester.widget<TextField>(field).controller!.text, 'a quokka');
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
       calls.clear();
       now = now.add(const Duration(seconds: 16));
       await tester.enterText(field, 'a quokka ');

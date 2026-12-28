@@ -16,7 +16,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show AsyncCallback;
+import 'package:flutter/foundation.dart' show AsyncCallback, SynchronousFuture;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -141,6 +141,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   String? _replyToLabel;
   late final AnimationController _workspaceTransition;
   late final AnimationController _avatarPromotion;
+  bool _fromListTap = false;
   late final AnimationController _mobileRailCollapse;
   int _activeConversation = 0;
   bool _dragIsActive = false;
@@ -420,6 +421,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       await _showInvite(_conversations[index]);
       return;
     }
+    _fromListTap = _workspaceTransition.value == 0;
     _switchComposerTo(index);
     unawaited(_loadTimeline(index));
     await _settleWorkspace(open: true);
@@ -440,7 +442,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       _avatarPromotion.animateTo(
         target,
         duration: open ? const Duration(milliseconds: 220) : workspaceDuration,
-        curve: Curves.easeOutCubic,
+        curve: open ? Curves.easeInOutCubicEmphasized : Curves.easeOutCubic,
       ),
     ]);
     if (!mounted) return;
@@ -468,6 +470,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
 
   void _onHorizontalDragStart(DragStartDetails details) {
     _workspaceTransition.stop();
+    _avatarPromotion.stop();
+    _fromListTap = false;
     if (_workspaceTransition.value < 0.5) {
       _avatarPromotion.value = 0;
       final listY =
@@ -872,7 +876,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
 
   Future<Uint8List> _loadMediaThumbnail(Uri uri) {
     final cached = _mediaThumbnailBytes[uri];
-    if (cached != null) return Future.value(cached);
+    if (cached != null) return SynchronousFuture(cached);
     final pending = _mediaThumbnailLoads[uri];
     if (pending != null) return pending;
     final client = widget.client;
@@ -1187,18 +1191,10 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       controller: _composerController,
       edits: _userEdits,
       manualPickerOpen: _manualPickerOpen,
+      replaceable: () => _canReplaceDraft(room),
       onSend: (bytes) {
         if (_online != source || !_inRoom(room)) return;
-        unawaited(
-          _sendPickedMedia(
-            room,
-            stickers ? MediaSearchKind.sticker : MediaSearchKind.gif,
-            () async => (
-              name: 'giphy.gif',
-              media: DownloadedMedia(bytes: bytes, mimeType: 'image/gif'),
-            ),
-          ),
-        );
+        unawaited(_sendGiphy(room, bytes, stickers));
       },
     );
   }
@@ -1249,21 +1245,64 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final room = _conversations[_activeConversation].id;
-    final draft = _composerController.text;
+    final draft = _composerController.value;
     bool active() =>
         _inRoom(room) &&
         client == widget.client &&
-        draft == _composerController.text;
-    final result = await openStudio(context, draft, active);
-    if (result == null || !active()) return;
-    await _sendPickedMedia(
-      room,
-      result.sticker ? MediaSearchKind.sticker : MediaSearchKind.gif,
-      () async => (
-        name: 'giphy.gif',
-        media: DownloadedMedia(bytes: result.bytes, mimeType: 'image/gif'),
-      ),
+        draft.text == _composerController.text;
+    final result = await openStudio(
+      context,
+      draft.text,
+      active,
+      _canReplaceDraft(room),
     );
+    if (!active()) return;
+    if (draft.selection.isValid)
+      _composerController.selection = draft.selection;
+    if (result == null) return;
+    await _sendGiphy(room, result.bytes, result.sticker);
+  }
+
+  bool _canReplaceDraft(String room) =>
+      _inRoom(room) &&
+      _composerController.text.trim().isNotEmpty &&
+      _pendingAttachments.forRoom(room).isEmpty &&
+      _replyToEventId == null;
+
+  void _clearReplacedDraft(String room, MatrixClientPort client) {
+    _typingStopTimer?.cancel();
+    unawaited(client.setTyping(room, false).catchError((_) {}));
+    _drafts.remove(room);
+    _composerController.clear();
+  }
+
+  Future<void> _sendGiphy(String room, Uint8List bytes, bool sticker) async {
+    final client = widget.client;
+    if (client == null || !_inRoom(room)) return;
+    final original = _composerController.text;
+    var replace = _canReplaceDraft(room);
+    void track() {
+      if (original != _composerController.text) replace = false;
+    }
+
+    _composerController.addListener(track);
+    try {
+      await _sendPickedMedia(
+        room,
+        sticker ? MediaSearchKind.sticker : MediaSearchKind.gif,
+        () async => (
+          name: 'giphy.gif',
+          media: DownloadedMedia(bytes: bytes, mimeType: 'image/gif'),
+        ),
+        onSent: () {
+          if (replace && _canReplaceDraft(room)) {
+            _clearReplacedDraft(room, client);
+          }
+        },
+      );
+    } finally {
+      _composerController.removeListener(track);
+    }
   }
 
   Future<void> _showMediaSearch(MediaSearchKind kind) async {
@@ -1278,12 +1317,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
 
     bool current() => _inRoom(roomId) && client == widget.client;
-    bool replaceable() =>
-        current() &&
-        !changed &&
-        draft.text.trim().isNotEmpty &&
-        _pendingAttachments.forRoom(roomId).isEmpty &&
-        _replyToEventId == null;
+    bool replaceable() => current() && !changed && _canReplaceDraft(roomId);
     _composerController.addListener(trackEdits);
     try {
       final pick = await showModalBottomSheet<_MediaPick>(
@@ -1305,17 +1339,14 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       if (pick == null) return;
       await _sendPickedMedia(
         roomId,
-        kind,
+        pick.kind,
         () async => (
           name: _mediaFileName(pick.result, pick.media.mimeType),
           media: pick.media,
         ),
         onSent: () {
           if (!pick.replace || !replaceable()) return;
-          _typingStopTimer?.cancel();
-          unawaited(client.setTyping(roomId, false).catchError((_) {}));
-          _drafts.remove(roomId);
-          _composerController.clear();
+          _clearReplacedDraft(roomId, client);
         },
       );
     } finally {
@@ -1954,7 +1985,60 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
               _mobileRailCollapse,
               _overviewScrollController,
             ]),
-            builder: (context, _) {
+            child: _FocusedChatWorkspace(
+              conversations: _conversations,
+              activeIndex: _activeConversation,
+              composerController: _composerController,
+              onSend: _sendMessage,
+              onSendVoice: _sendVoiceMessage,
+              voiceRecorder: widget.voiceRecorder,
+              onComposerAction: _runComposerAction,
+              pinnedComposerActions: _pinnedComposerActions,
+              onToggleComposerActionPinned: _toggleComposerActionPinned,
+              onKeyboardContent: _sendKeyboardContent,
+              onComposerChanged: _composerChanged,
+              mediaIdeas: _mediaIdeas(),
+              onLoadOlder: _loadOlder,
+              onMessageLongPress: _showMessageActions,
+              onMessageTap: _replyToMessage,
+              onMessageDoubleTap: _reactDefault,
+              onLoadAttachment: _loadAttachment,
+              onLoadMediaThumbnail: _loadMediaThumbnail,
+              cachedMediaThumbnail: _cachedMediaThumbnail,
+              onOpenProfilePicture: _showProfilePicture,
+              onSaveAttachment: _saveAttachment,
+              onOpenImage: _showImage,
+              onOpenLink: _openLink,
+              messageKeyFor: _messageKeyFor,
+              onOpenReply: _openReply,
+              onTogglePinned: widget.client == null
+                  ? null
+                  : () => _togglePinned(_conversations[_activeConversation]),
+              onProfileHistory:
+                  _allRooms.any(
+                    (room) =>
+                        room.id == _conversations[_activeConversation].id &&
+                        room.isDirect &&
+                        room.directUserId != null,
+                  )
+                  ? _showProfileHistory
+                  : null,
+              onLeave: widget.client == null ? null : _leaveCurrentRoom,
+              replyLabel: _replyToLabel,
+              attachmentBusy: _attachmentBusy,
+              onCancelReply: () => setState(() {
+                _replyToEventId = null;
+                _replyToLabel = null;
+              }),
+              onToggleMobileRail: _toggleMobileRail,
+
+              backgroundCanvasWidth: width,
+
+              swipeBackgroundFrom: _manualBackgroundFromIndex == null
+                  ? null
+                  : _conversations[_manualBackgroundFromIndex!],
+            ),
+            builder: (context, pane) {
               final progress = _workspaceTransition.value;
               final visibleRailWidth =
                   _chatRailWidth * (1 - _mobileRailCollapse.value);
@@ -2003,69 +2087,12 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
                       top: 0,
                       bottom: 0,
                       width: width - visibleRailWidth,
-                      child: _FocusedChatWorkspace(
-                        conversations: _conversations,
-                        activeIndex: _activeConversation,
-                        composerController: _composerController,
-                        onSend: _sendMessage,
-                        onSendVoice: _sendVoiceMessage,
-                        voiceRecorder: widget.voiceRecorder,
-                        onComposerAction: _runComposerAction,
-                        pinnedComposerActions: _pinnedComposerActions,
-                        onToggleComposerActionPinned:
-                            _toggleComposerActionPinned,
-                        onKeyboardContent: _sendKeyboardContent,
-                        onComposerChanged: _composerChanged,
-                        mediaIdeas: _mediaIdeas(),
-                        onLoadOlder: _loadOlder,
-                        onMessageLongPress: _showMessageActions,
-                        onMessageTap: _replyToMessage,
-                        onMessageDoubleTap: _reactDefault,
-                        onLoadAttachment: _loadAttachment,
-                        onLoadMediaThumbnail: _loadMediaThumbnail,
-                        cachedMediaThumbnail: _cachedMediaThumbnail,
-                        onOpenProfilePicture: _showProfilePicture,
-                        onSaveAttachment: _saveAttachment,
-                        onOpenImage: _showImage,
-                        onOpenLink: _openLink,
-                        messageKeyFor: _messageKeyFor,
-                        onOpenReply: _openReply,
-                        onTogglePinned: widget.client == null
-                            ? null
-                            : () => _togglePinned(
-                                _conversations[_activeConversation],
-                              ),
-                        onProfileHistory:
-                            _allRooms.any(
-                              (room) =>
-                                  room.id ==
-                                      _conversations[_activeConversation].id &&
-                                  room.isDirect &&
-                                  room.directUserId != null,
-                            )
-                            ? _showProfileHistory
-                            : null,
-                        onLeave: widget.client == null
-                            ? null
-                            : _leaveCurrentRoom,
-                        replyLabel: _replyToLabel,
-                        attachmentBusy: _attachmentBusy,
-                        onCancelReply: () => setState(() {
-                          _replyToEventId = null;
-                          _replyToLabel = null;
-                        }),
-                        onToggleMobileRail: _toggleMobileRail,
-                        mobileRailVisible: _mobileRailCollapse.value < 0.5,
-                        showProfileAvatar: !promotedAvatarVisible,
-                        backgroundCanvasWidth: width,
-                        backgroundPageLeft: conversationLeft,
-                        swipeBackgroundFrom: _manualBackgroundFromIndex == null
-                            ? null
-                            : _conversations[_manualBackgroundFromIndex!],
-                        swipeBackgroundProgress:
-                            _manualBackgroundFromIndex == null
-                            ? null
-                            : progress,
+                      child: _PaneMotion(
+                        pageLeft: conversationLeft,
+                        progress: progress,
+                        avatarVisible: !promotedAvatarVisible,
+                        railVisible: _mobileRailCollapse.value < 0.5,
+                        child: pane!,
                       ),
                     ),
                     if (promotedAvatarVisible)
@@ -2079,13 +2106,24 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
                             children: [
                               Positioned(
                                 left: _promotedAvatarLeft(
-                                  cardLeft: _selectedAvatarLeft(
-                                    overviewWidth: overviewCardWidth,
-                                    overviewLeft: overviewLeft,
-                                    transitionProgress: progress,
-                                    transitionTravel: transitionTravel,
-                                  ),
+                                  cardLeft: _fromListTap
+                                      ? overviewCardWidth -
+                                            50 -
+                                            _chatAvatarRightInset
+                                      : _selectedAvatarLeft(
+                                          overviewWidth: overviewCardWidth,
+                                          overviewLeft: overviewLeft,
+                                          transitionProgress: progress,
+                                          transitionTravel: transitionTravel,
+                                        ),
                                   conversationLeft: conversationLeft,
+                                  lockInset: LockScope.of(context) == null
+                                      ? 0
+                                      : 48,
+                                  sourceLeft:
+                                      overviewCardWidth -
+                                      50 -
+                                      _chatAvatarRightInset,
                                   promotion: _avatarPromotion.value,
                                 ),
                                 top: _lerp(
@@ -2095,9 +2133,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
                                       (_conversationRowHeight - 50) / 2 -
                                       scrollOffset,
                                   7,
-                                  Curves.easeOutCubic.transform(
-                                    _avatarPromotion.value,
-                                  ),
+                                  _avatarPromotion.value,
                                 ),
                                 width: 50,
                                 height: 50,
@@ -2107,9 +2143,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
                                   ),
                                   conversation:
                                       _conversations[_activeConversation],
-                                  progress: Curves.easeOutCubic.transform(
-                                    _avatarPromotion.value,
-                                  ),
+                                  progress: _avatarPromotion.value,
                                   onLoadMediaThumbnail: _loadMediaThumbnail,
                                   onTap: () => _onRailTap(_activeConversation),
                                 ),
@@ -2127,6 +2161,33 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       },
     );
   }
+}
+
+// The moving pane keeps the timeline, composer and attachment state mounted.
+// Only the background, rail toggle and avatar handoff depend on these values.
+class _PaneMotion extends InheritedWidget {
+  const _PaneMotion({
+    required this.pageLeft,
+    required this.progress,
+    required this.avatarVisible,
+    required this.railVisible,
+    required super.child,
+  });
+
+  final double pageLeft;
+  final double progress;
+  final bool avatarVisible;
+  final bool railVisible;
+
+  static _PaneMotion? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PaneMotion>();
+
+  @override
+  bool updateShouldNotify(_PaneMotion oldWidget) =>
+      oldWidget.pageLeft != pageLeft ||
+      oldWidget.progress != progress ||
+      oldWidget.avatarVisible != avatarVisible ||
+      oldWidget.railVisible != railVisible;
 }
 
 class _ChatOverview extends StatelessWidget {
@@ -2613,14 +2674,10 @@ class _FocusedChatWorkspace extends StatelessWidget {
     required this.onCancelReply,
     this.showMobileRailToggle = true,
     this.onToggleMobileRail,
-    this.mobileRailVisible = true,
     this.onToggleList,
     this.listVisible = true,
-    this.showProfileAvatar = true,
     required this.backgroundCanvasWidth,
-    this.backgroundPageLeft,
     this.swipeBackgroundFrom,
-    this.swipeBackgroundProgress,
   });
 
   final List<_Conversation> conversations;
@@ -2657,14 +2714,10 @@ class _FocusedChatWorkspace extends StatelessWidget {
   final VoidCallback onCancelReply;
   final bool showMobileRailToggle;
   final VoidCallback? onToggleMobileRail;
-  final bool mobileRailVisible;
   final VoidCallback? onToggleList;
   final bool listVisible;
-  final bool showProfileAvatar;
   final double backgroundCanvasWidth;
-  final double? backgroundPageLeft;
   final _Conversation? swipeBackgroundFrom;
-  final double? swipeBackgroundProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -2702,14 +2755,10 @@ class _FocusedChatWorkspace extends StatelessWidget {
         onCancelReply: onCancelReply,
         showMobileRailToggle: showMobileRailToggle,
         onToggleMobileRail: onToggleMobileRail,
-        mobileRailVisible: mobileRailVisible,
         onToggleList: onToggleList,
         listVisible: listVisible,
-        showProfileAvatar: showProfileAvatar,
         backgroundCanvasWidth: backgroundCanvasWidth,
-        backgroundPageLeft: backgroundPageLeft,
         swipeBackgroundFrom: swipeBackgroundFrom,
-        swipeBackgroundProgress: swipeBackgroundProgress,
       ),
     );
   }
@@ -2740,14 +2789,15 @@ double _selectedAvatarLeft({
 double _promotedAvatarLeft({
   required double cardLeft,
   required double conversationLeft,
+  required double lockInset,
+  required double sourceLeft,
   required double promotion,
-}) => _lerp(
-  cardLeft,
-  // The header image starts 58 px into the conversation pane. The promoted
-  // avatar keeps a 50 px layout box, so its 34 px final image is inset 8 px.
-  conversationLeft + 50,
-  Curves.easeOutCubic.transform(promotion),
-);
+}) {
+  // The header starts offscreen. Never chase it to the right of the source.
+  // The real signed-in header also has a lock button before the rail toggle.
+  final header = conversationLeft + 50 + lockInset;
+  return _lerp(cardLeft, header > sourceLeft ? sourceLeft : header, promotion);
+}
 
 class _PromotedAvatarClipper extends CustomClipper<Path> {
   const _PromotedAvatarClipper({required this.conversationLeft});
@@ -2788,7 +2838,7 @@ class _PromotedConversationAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderDiameter = _lerp(48, 34, progress);
-    final imageDiameter = _lerp(42, 34, progress);
+    final imageDiameter = _lerp(40, 34, progress);
     return Semantics(
       button: true,
       label: 'Open ${conversation.name}',
@@ -2943,14 +2993,10 @@ class _ConversationView extends StatelessWidget {
     required this.onCancelReply,
     required this.showMobileRailToggle,
     required this.onToggleMobileRail,
-    required this.mobileRailVisible,
     required this.onToggleList,
     required this.listVisible,
-    required this.showProfileAvatar,
     required this.backgroundCanvasWidth,
-    required this.backgroundPageLeft,
     required this.swipeBackgroundFrom,
-    required this.swipeBackgroundProgress,
   });
 
   final _Conversation conversation;
@@ -2986,14 +3032,10 @@ class _ConversationView extends StatelessWidget {
   final VoidCallback onCancelReply;
   final bool showMobileRailToggle;
   final VoidCallback? onToggleMobileRail;
-  final bool mobileRailVisible;
   final VoidCallback? onToggleList;
   final bool listVisible;
-  final bool showProfileAvatar;
   final double backgroundCanvasWidth;
-  final double? backgroundPageLeft;
   final _Conversation? swipeBackgroundFrom;
-  final double? swipeBackgroundProgress;
 
   @override
   Widget build(BuildContext context) => ChatLockGuard(
@@ -3018,17 +3060,23 @@ class _ConversationView extends StatelessWidget {
                         editLock(context, locks, locks.ruleId(conversation.id)),
                   ),
                 if (showMobileRailToggle)
-                  IconButton(
-                    key: const Key('mobile-chat-rail-toggle'),
-                    tooltip: mobileRailVisible
-                        ? 'Hide chat tabs'
-                        : 'Show chat tabs',
-                    onPressed: onToggleMobileRail,
-                    icon: Icon(
-                      mobileRailVisible
-                          ? Icons.menu_open_rounded
-                          : Icons.menu_rounded,
-                    ),
+                  Builder(
+                    builder: (context) {
+                      final mobileRailVisible =
+                          _PaneMotion.of(context)?.railVisible ?? true;
+                      return IconButton(
+                        key: const Key('mobile-chat-rail-toggle'),
+                        tooltip: mobileRailVisible
+                            ? 'Hide chat tabs'
+                            : 'Show chat tabs',
+                        onPressed: onToggleMobileRail,
+                        icon: Icon(
+                          mobileRailVisible
+                              ? Icons.menu_open_rounded
+                              : Icons.menu_rounded,
+                        ),
+                      );
+                    },
                   )
                 else
                   IconButton(
@@ -3042,34 +3090,40 @@ class _ConversationView extends StatelessWidget {
                     ),
                   ),
                 const SizedBox(width: 2),
-                IgnorePointer(
-                  ignoring: !showProfileAvatar,
-                  child: Opacity(
-                    opacity: showProfileAvatar ? 1 : 0,
-                    child: Tooltip(
-                      message: 'Open profile picture',
-                      child: InkWell(
-                        key: Key('open-profile-picture-${conversation.id}'),
-                        onTap: () => onOpenProfilePicture(
-                          name: conversation.name,
-                          mediaUri: conversation.profileMediaUri,
-                          asset: conversation.profileAsset,
-                        ),
-                        customBorder: const CircleBorder(),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: _InitialsAvatar(
-                            initials: conversation.initials,
-                            imageAsset: conversation.profileAsset,
-                            imageUrl: conversation.profileUrl,
-                            mediaUri: conversation.profileMediaUri,
-                            onLoadMediaThumbnail: onLoadMediaThumbnail,
-                            diameter: 34,
+                Builder(
+                  builder: (context) {
+                    final showProfileAvatar =
+                        _PaneMotion.of(context)?.avatarVisible ?? true;
+                    return IgnorePointer(
+                      ignoring: !showProfileAvatar,
+                      child: Opacity(
+                        opacity: showProfileAvatar ? 1 : 0,
+                        child: Tooltip(
+                          message: 'Open profile picture',
+                          child: InkWell(
+                            key: Key('open-profile-picture-${conversation.id}'),
+                            onTap: () => onOpenProfilePicture(
+                              name: conversation.name,
+                              mediaUri: conversation.profileMediaUri,
+                              asset: conversation.profileAsset,
+                            ),
+                            customBorder: const CircleBorder(),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: _InitialsAvatar(
+                                initials: conversation.initials,
+                                imageAsset: conversation.profileAsset,
+                                imageUrl: conversation.profileUrl,
+                                mediaUri: conversation.profileMediaUri,
+                                onLoadMediaThumbnail: onLoadMediaThumbnail,
+                                diameter: 34,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -3159,89 +3213,98 @@ class _ConversationView extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                if (swipeBackgroundFrom case final previousConversation?)
-                  _ManualBackgroundReveal(
-                    previousConversation: previousConversation,
-                    conversation: conversation,
-                    progress: swipeBackgroundProgress ?? 0,
-                    canvasWidth: backgroundCanvasWidth,
-                    pageLeft: backgroundPageLeft,
-                    onLoadMediaThumbnail: onLoadMediaThumbnail,
-                    cachedMediaThumbnail: cachedMediaThumbnail,
-                  )
-                else
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 240),
-                    reverseDuration: const Duration(milliseconds: 240),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) =>
-                        FadeTransition(opacity: animation, child: child),
-                    child: _ConversationBackground(
-                      key: ValueKey(
-                        'conversation-background-transition-${conversation.id}',
-                      ),
-                      conversation: conversation,
-                      canvasWidth: backgroundCanvasWidth,
-                      pageLeft: backgroundPageLeft,
-                      onLoadMediaThumbnail: onLoadMediaThumbnail,
-                      cachedMediaThumbnail: cachedMediaThumbnail,
-                    ),
-                  ),
-                MessageList(
-                  key: ValueKey('messages-${conversation.id}'),
-                  onLoadOlder: onLoadOlder,
-                  messageIds: [
-                    for (final message in conversation.messages.reversed)
-                      message.eventId ?? message,
-                  ],
-                  typingIndicator: conversation.typingLabel == null
-                      ? null
-                      : TypingBubble(label: conversation.typingLabel!),
-                  itemBuilder: (context, reverseIndex) {
-                    final index =
-                        conversation.messages.length - reverseIndex - 1;
-                    final message = conversation.messages[index];
-                    final replyToEventId = message.replyToEventId;
-                    final previousTimestamp = index == 0
-                        ? null
-                        : conversation.messages[index - 1].timestamp;
-                    final showDate =
-                        message.timestamp != null &&
-                        (previousTimestamp == null ||
-                            !_isSameLocalDay(
-                              previousTimestamp,
-                              message.timestamp!,
-                            ));
-                    return Column(
-                      key: ValueKey(message.eventId ?? message),
-                      children: [
-                        if (showDate)
-                          _MessageDateSeparator(timestamp: message.timestamp!),
-                        _MessageBubble(
-                          key: message.eventId == null
-                              ? null
-                              : messageKeyFor(message.eventId!),
-                          message: message,
-                          showTimestamp: _isToday(message.timestamp),
-                          showSenderIdentity: !conversation.isDirect,
-                          onLongPress: () => onMessageLongPress(message),
-                          onTap: () => onMessageTap(message),
-                          onDoubleTap: () => onMessageDoubleTap(message),
-                          onLoadAttachment: () =>
-                              onLoadAttachment(message, thumbnail: true),
-                          onLoadMediaThumbnail: onLoadMediaThumbnail,
-                          onOpenProfilePicture: onOpenProfilePicture,
-                          onSaveAttachment: () => onSaveAttachment(message),
-                          onOpenImage: () => onOpenImage(message),
-                          onOpenLink: onOpenLink,
-                          onOpenReply: replyToEventId != null
-                              ? () => onOpenReply(replyToEventId)
-                              : null,
+                Builder(
+                  builder: (context) {
+                    final motion = _PaneMotion.of(context);
+                    if (swipeBackgroundFrom case final previousConversation?) {
+                      return _ManualBackgroundReveal(
+                        previousConversation: previousConversation,
+                        conversation: conversation,
+                        progress: motion?.progress ?? 0,
+                        canvasWidth: backgroundCanvasWidth,
+                        pageLeft: motion?.pageLeft,
+                        onLoadMediaThumbnail: onLoadMediaThumbnail,
+                        cachedMediaThumbnail: cachedMediaThumbnail,
+                      );
+                    }
+                    return AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 240),
+                      reverseDuration: const Duration(milliseconds: 240),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) =>
+                          FadeTransition(opacity: animation, child: child),
+                      child: _ConversationBackground(
+                        key: ValueKey(
+                          'conversation-background-transition-${conversation.id}',
                         ),
-                      ],
+                        conversation: conversation,
+                        canvasWidth: backgroundCanvasWidth,
+                        pageLeft: motion?.pageLeft,
+                        onLoadMediaThumbnail: onLoadMediaThumbnail,
+                        cachedMediaThumbnail: cachedMediaThumbnail,
+                      ),
                     );
                   },
+                ),
+                RepaintBoundary(
+                  child: MessageList(
+                    key: ValueKey('messages-${conversation.id}'),
+                    onLoadOlder: onLoadOlder,
+                    messageIds: [
+                      for (final message in conversation.messages.reversed)
+                        message.eventId ?? message,
+                    ],
+                    typingIndicator: conversation.typingLabel == null
+                        ? null
+                        : TypingBubble(label: conversation.typingLabel!),
+                    itemBuilder: (context, reverseIndex) {
+                      final index =
+                          conversation.messages.length - reverseIndex - 1;
+                      final message = conversation.messages[index];
+                      final replyToEventId = message.replyToEventId;
+                      final previousTimestamp = index == 0
+                          ? null
+                          : conversation.messages[index - 1].timestamp;
+                      final showDate =
+                          message.timestamp != null &&
+                          (previousTimestamp == null ||
+                              !_isSameLocalDay(
+                                previousTimestamp,
+                                message.timestamp!,
+                              ));
+                      return Column(
+                        key: ValueKey(message.eventId ?? message),
+                        children: [
+                          if (showDate)
+                            _MessageDateSeparator(
+                              timestamp: message.timestamp!,
+                            ),
+                          _MessageBubble(
+                            key: message.eventId == null
+                                ? null
+                                : messageKeyFor(message.eventId!),
+                            message: message,
+                            showTimestamp: _isToday(message.timestamp),
+                            showSenderIdentity: !conversation.isDirect,
+                            onLongPress: () => onMessageLongPress(message),
+                            onTap: () => onMessageTap(message),
+                            onDoubleTap: () => onMessageDoubleTap(message),
+                            onLoadAttachment: () =>
+                                onLoadAttachment(message, thumbnail: true),
+                            onLoadMediaThumbnail: onLoadMediaThumbnail,
+                            onOpenProfilePicture: onOpenProfilePicture,
+                            onSaveAttachment: () => onSaveAttachment(message),
+                            onOpenImage: () => onOpenImage(message),
+                            onOpenLink: onOpenLink,
+                            onOpenReply: replyToEventId != null
+                                ? () => onOpenReply(replyToEventId)
+                                : null,
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
@@ -5102,6 +5165,7 @@ IconData _composerActionIcon(ComposerAction action) => switch (action) {
 };
 
 typedef _MediaPick = ({
+  MediaSearchKind kind,
   MediaSearchResult result,
   DownloadedMedia media,
   bool replace,
@@ -5130,7 +5194,23 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   final TextEditingController _queryController = TextEditingController();
   List<MediaSearchResult> _results = const [];
   List<MediaSearchResult> _favorites = const [];
-  late final Future<void> _favoritesLoad;
+  late Future<void> _favoritesLoad;
+  late MediaSearchKind _kind = widget.kind;
+  int _generation = 0;
+
+  void _switchKind(MediaSearchKind next) {
+    if (next == _kind) return;
+    setState(() {
+      _kind = next;
+      _generation++;
+      _results = const [];
+      _favorites = const [];
+      _error = null;
+      _searched = _searching = _showFavorites = false;
+      _favoritesLoad = _loadFavorites();
+    });
+  }
+
   String? _error;
   bool _searching = false;
   bool _showFavorites = false;
@@ -5147,9 +5227,12 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   }
 
   Future<void> _loadFavorites() async {
+    final generation = _generation;
     try {
-      final favorites = await widget.favoriteStore.load(widget.kind);
-      if (mounted) setState(() => _favorites = favorites);
+      final favorites = await widget.favoriteStore.load(_kind);
+      if (mounted && generation == _generation) {
+        setState(() => _favorites = favorites);
+      }
     } catch (_) {
       // Favorites are a convenience; search remains available if local
       // preferences cannot be read.
@@ -5163,6 +5246,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   }
 
   Future<void> _search() async {
+    final generation = _generation;
     final query = _queryController.text.trim();
     if (query.isEmpty || _searching || !widget.mediaSearch.isConfigured) return;
     if (widget.initialText.trim().isNotEmpty) {
@@ -5212,18 +5296,24 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     try {
       final results = await widget.mediaSearch.search(
         query: query,
-        kind: widget.kind,
+        kind: _kind,
         safety: MediaSearchSafety.open,
       );
-      if (mounted && query == _queryController.text.trim()) {
+      if (mounted &&
+          generation == _generation &&
+          query == _queryController.text.trim()) {
         setState(() => _results = results);
       }
     } catch (error) {
-      if (mounted && query == _queryController.text.trim()) {
+      if (mounted &&
+          generation == _generation &&
+          query == _queryController.text.trim()) {
         setState(() => _error = _errorText(error));
       }
     } finally {
-      if (mounted) setState(() => _searching = false);
+      if (mounted && generation == _generation) {
+        setState(() => _searching = false);
+      }
     }
   }
 
@@ -5236,9 +5326,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       builder: (context) => AlertDialog(
         scrollable: true,
         title: Text(
-          widget.kind == MediaSearchKind.gif
-              ? 'Preview GIF'
-              : 'Preview sticker',
+          _kind == MediaSearchKind.gif ? 'Preview GIF' : 'Preview sticker',
         ),
         content: FutureBuilder<DownloadedMedia>(
           future: download,
@@ -5309,6 +5397,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     );
     if (mounted && media != null && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.pop<_MediaPick>(context, (
+        kind: _kind,
         result: result,
         media: media,
         replace: replace,
@@ -5317,8 +5406,9 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   }
 
   Future<void> _toggleFavorite(MediaSearchResult result) async {
+    final generation = _generation;
     await _favoritesLoad;
-    if (!mounted) return;
+    if (!mounted || generation != _generation) return;
     final id = mediaFavoriteId(result);
     final updated = _favorites.toList(growable: true);
     final existingIndex = updated.indexWhere(
@@ -5333,14 +5423,12 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       updated.removeAt(existingIndex);
     }
     setState(() => _favorites = List.unmodifiable(updated));
-    unawaited(
-      widget.favoriteStore.save(widget.kind, updated).catchError((_) {}),
-    );
+    unawaited(widget.favoriteStore.save(_kind, updated).catchError((_) {}));
   }
 
   @override
   Widget build(BuildContext context) {
-    final label = widget.kind == MediaSearchKind.gif ? 'GIFs' : 'stickers';
+    final label = _kind == MediaSearchKind.gif ? 'GIFs' : 'stickers';
     return FractionallySizedBox(
       heightFactor: 0.82,
       child: Column(
@@ -5350,9 +5438,20 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    'Search $label',
-                    style: Theme.of(context).textTheme.titleLarge,
+                  child: SegmentedButton<MediaSearchKind>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: MediaSearchKind.gif,
+                        label: Text('GIFs'),
+                      ),
+                      ButtonSegment(
+                        value: MediaSearchKind.sticker,
+                        label: Text('Stickers'),
+                      ),
+                    ],
+                    selected: {_kind},
+                    onSelectionChanged: (value) => _switchKind(value.single),
                   ),
                 ),
                 IconButton(
@@ -5366,7 +5465,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: TextField(
-              key: Key('media-search-${widget.kind.name}'),
+              key: Key('media-search-${_kind.name}'),
               controller: _queryController,
               autocorrect: false,
               enableSuggestions: false,
@@ -5407,7 +5506,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: FilterChip(
-                key: Key('media-favorites-${widget.kind.name}'),
+                key: Key('media-favorites-${_kind.name}'),
                 selected: _showFavorites,
                 avatar: Icon(
                   _showFavorites ? Icons.star : Icons.star_outline,
@@ -5460,7 +5559,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     }
     if (_results.isEmpty) {
       return _MediaSearchMessage(
-        icon: widget.kind == MediaSearchKind.gif
+        icon: _kind == MediaSearchKind.gif
             ? Icons.gif_box_outlined
             : Icons.emoji_emotions_outlined,
         title: !_searched ? 'Find $label' : 'No results',
@@ -5475,7 +5574,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   }
 
   Widget _buildGrid(List<MediaSearchResult> results) {
-    final stickers = widget.kind == MediaSearchKind.sticker;
+    final stickers = _kind == MediaSearchKind.sticker;
     final favoriteIds = _favorites.map(mediaFavoriteId).toSet();
     return GridView.builder(
       key: const Key('media-search-results'),
@@ -5894,6 +5993,7 @@ class _InitialsAvatar extends StatelessWidget {
       final loader = onLoadMediaThumbnail;
       if (loader != null) {
         return _MatrixMediaAvatar(
+          key: ValueKey(uri),
           uri: uri,
           load: loader,
           initials: initials,
@@ -5930,6 +6030,7 @@ class _InitialsAvatar extends StatelessWidget {
 
 class _MatrixMediaAvatar extends StatefulWidget {
   const _MatrixMediaAvatar({
+    super.key,
     required this.uri,
     required this.load,
     required this.initials,

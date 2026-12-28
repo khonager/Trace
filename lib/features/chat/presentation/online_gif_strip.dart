@@ -44,6 +44,7 @@ class OnlineGifStrip extends StatefulWidget {
     required this.edits,
     required this.manualPickerOpen,
     required this.onSend,
+    required this.replaceable,
   });
 
   final GifSuggestions source;
@@ -52,6 +53,7 @@ class OnlineGifStrip extends StatefulWidget {
   final Listenable edits;
   final ValueNotifier<bool> manualPickerOpen;
   final ValueChanged<Uint8List> onSend;
+  final bool Function() replaceable;
 
   @override
   State<OnlineGifStrip> createState() => _OnlineGifStripState();
@@ -237,7 +239,11 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
                               : () => Navigator.pop(context, data),
                           icon: const Icon(Icons.send_rounded),
                           label: Text(
-                            widget.stickers ? 'Send sticker' : 'Send GIF',
+                            widget.replaceable()
+                                ? 'Replace draft and send'
+                                : widget.stickers
+                                ? 'Send sticker'
+                                : 'Send GIF',
                           ),
                         ),
                       ],
