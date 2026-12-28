@@ -74,8 +74,67 @@ jobs:
           python="$(pipx environment --value PIPX_LOCAL_VENVS)/codemagic-cli-tools/bin/python"
           "$python" scripts/testflight.py check
 
-  ios:
+  simulator:
     needs: preflight
+    if: needs.preflight.outputs.number != '' || needs.preflight.outputs.ready != 'true'
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+      - run: flutter precache --ios
+      - run: flutter pub get --enforce-lockfile
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - name: Build simulator test app
+        timeout-minutes: 22
+        run: |
+          flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
+          (cd ios && pod install --silent)
+          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
+            -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
+            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
+      - name: Boot a fresh simulator
+        timeout-minutes: 9
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
+      - name: Verify native warm and cold login callbacks
+        timeout-minutes: 11
+        run: |
+          data=$(xcrun simctl get_app_container "$SIMULATOR_ID" de.khonager.trace data)
+          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data"
+      - name: Verify real Matrix startup and database on relaunch
+        timeout-minutes: 8
+        run: |
+          device="$SIMULATOR_ID"
+          data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
+          rm -f "$data/tmp/fixture-mode"
+          marker="$data/tmp/trace-login-ready"
+          for attempt in 1 2; do
+            rm -f "$marker"
+            xcrun simctl launch "$device" de.khonager.trace
+            for tick in {1..60}; do
+              if [[ -s "$marker" ]]; then break; fi
+              sleep 2
+            done
+            test -s "$marker" || { echo "::error::Matrix login form did not render"; exit 1; }
+            test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
+            echo "Matrix login and database verified on launch $attempt"
+            xcrun simctl terminate "$device" de.khonager.trace
+          done
+      - name: Stop test simulator
+        if: always() && env.SIMULATOR_ID != ''
+        timeout-minutes: 2
+        run: xcrun simctl shutdown "$SIMULATOR_ID"
+
+  ios:
+    needs: [preflight, simulator]
     if: needs.preflight.outputs.number != '' || needs.preflight.outputs.ready != 'true'
     env:
       BUILD_NUMBER: ${{ needs.preflight.outputs.number }}
@@ -110,40 +169,6 @@ jobs:
           plist=build/ios/iphoneos/Runner.app/Info.plist
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           plutil -extract DTSDKName raw "$plist"
-      - name: Launch Trace on a fresh iPhone simulator
-        timeout-minutes: 22
-        run: |
-          flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
-          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
-            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | sort_by(if .name | contains("SE") then 0 elif .name | endswith("e") then 1 elif .name | contains("Pro") then 3 else 2 end) | .[0].udid')
-          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
-          data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
-          marker="$data/tmp/trace-login-ready"
-          for attempt in 1 2; do
-            rm -f "$marker"
-            xcrun simctl launch "$device" de.khonager.trace
-            for tick in {1..60}; do
-              if [[ -s "$marker" ]]; then break; fi
-              sleep 2
-            done
-            test -s "$marker" || { echo "::error::Matrix login form did not render"; exit 1; }
-            test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
-            echo "Matrix login and database verified on launch $attempt"
-            xcrun simctl terminate "$device" de.khonager.trace
-          done
-      - name: Verify native warm and cold login callbacks
-        timeout-minutes: 11
-        run: |
-          data=$(xcrun simctl get_app_container "$SIMULATOR_ID" de.khonager.trace data)
-          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data"
-      - name: Stop test simulator
-        if: always() && env.SIMULATOR_ID != ''
-        timeout-minutes: 2
-        run: xcrun simctl shutdown "$SIMULATOR_ID"
       - name: Require distribution credentials
         if: needs.preflight.outputs.ready != 'true'
         run: |
