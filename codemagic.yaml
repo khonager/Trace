@@ -10,6 +10,10 @@ workflows:
       flutter: 3.41.9
       xcode: '27.0'
       ios_signing:
+        # Explicit preload only. The archive is pinned to the distinct
+        # profile verified against the installed distribution identity.
+        provisioning_profiles:
+          - trace_app_store
         certificates:
           - codemagic_distribution
       vars:
