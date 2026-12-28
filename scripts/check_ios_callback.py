@@ -8,7 +8,8 @@ import sys
 import time
 from urllib.parse import parse_qs, urlsplit
 
-device, container = sys.argv[1:]
+device, container = sys.argv[1:3]
+launch_timeout = 240 if sys.argv[3:] == ['--slow-simulator'] else 90
 tmp = Path(container) / 'tmp'
 mode, result = tmp / 'fixture-mode', tmp / 'fixture-result'
 
@@ -30,15 +31,23 @@ class Provider(BaseHTTPRequestHandler):
 
 
 def sim(action, argument='de.khonager.trace'):
-    print(f'Simulator {action}', flush=True)
+    limit = launch_timeout if action == 'launch' else 90
+    phase = f'{launch} fixture: simctl {action}'
+    start = time.monotonic()
+    print(f'{phase} (limit {limit}s)', flush=True)
     try:
         status = subprocess.run(['xcrun', 'simctl', action, device, argument],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=90).returncode
+                                timeout=limit).returncode
     except subprocess.TimeoutExpired:
-        sys.exit(f'Simulator {action} timed out')
+        # Never print the command, callback URL or simulator logs.
+        sys.exit(f'{phase} timed out after {limit}s, '
+                 f'browser reached={provider.target is not None}, '
+                 f'idle={(tmp / "fixture-idle").exists()}, '
+                 f'keychain={(tmp / "fixture-keychain").exists()}')
     if status:
-        sys.exit(f'Simulator {action} failed')
+        sys.exit(f'{phase} failed (exit {status})')
+    print(f'{phase} completed in {time.monotonic()-start:.1f}s', flush=True)
 
 
 with ThreadingHTTPServer(('127.0.0.1', 18748), Provider) as provider:
