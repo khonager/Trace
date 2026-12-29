@@ -22,6 +22,10 @@ jobs:
           grep "^native-code:" badging.txt
       - name: Boot a disposable Android 35 phone
         run: |
+          if ! command -v tesseract; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr
+          fi
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           image="system-images;android-35;google_apis;x86_64"
@@ -48,6 +52,7 @@ jobs:
           timeout 150 adb -s emulator-5554 wait-for-device
           timeout 150 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 3; done' || { tail -20 "$RUNNER_TEMP/emulator.log"; exit 1; }
           adb shell input keyevent 82
+          adb shell wm dismiss-keyguard
           adb shell svc wifi disable
           adb shell svc data disable
           adb shell settings put global window_animation_scale 0
@@ -60,6 +65,26 @@ jobs:
           pkg = 'chat.trace.client'
           def shell(*args):
               return subprocess.check_output(['adb','shell',*args],timeout=35,text=True).strip()
+          def visible(label,tap):
+              # Flutter may not expose its semantics tree on headless Android.
+              # Only the disposable offline phone's pixels are processed, in RAM.
+              pixels=subprocess.check_output(['adb','exec-out','screencap','-p'])
+              data=subprocess.check_output(['tesseract','stdin','stdout','--psm','11','tsv'],input=pixels).decode()
+              words=[]
+              for line in data.splitlines()[1:]:
+                  parts=line.split('\t')
+                  if len(parts)==12 and parts[11].strip():
+                      words.append((parts[11].strip().lower(),list(map(int,parts[6:10]))))
+              target=label.lower().split()
+              for i in range(len(words)):
+                  if [w[0] for w in words[i:i+len(target)]]==target:
+                      print('Visible on screen:',label)
+                      if tap:
+                          x,y,w,h=words[i+len(target)//2][1]
+                          shell('input','tap',str(x+w//2),str(y+h//2))
+                      return True
+              print('OCR words:',len(words),'Trace alive:',bool(shell('sh','-c',"'pidof chat.trace.client || true'")))
+              return False
           def check(label,tap=False):
               for attempt in range(8):
                   time.sleep(1)
@@ -73,9 +98,14 @@ jobs:
                           a,b,c,d=map(int,re.findall(r'\d+',node.get('bounds')))
                           shell('input','tap',str((a+c)//2),str((b+d)//2))
                       return
+                  if attempt>=1 and visible(label,tap): return
+              print('Foreground packages:',set(n.get('package') for n in root.iter('node')))
+              print('Renderer count:',len(list(root.iter('node'))))
               raise SystemExit('Missing UI element: '+label)
           def launch():
-              shell('am','start','-W','-n',pkg+'/.MainActivity')
+              response=shell('am','start','-W','-n',pkg+'/.MainActivity')
+              assert 'Status: ok' in response
+              time.sleep(4)
               check('Sign in to Matrix')
               check('matrix.org')
           launch()
