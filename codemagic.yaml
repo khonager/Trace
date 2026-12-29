@@ -1,0 +1,144 @@
+# Manual only. No webhook, schedule, external beta or App Store review.
+workflows:
+  trace-internal:
+    name: Trace iOS internal TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 55
+    integrations:
+      app_store_connect: app-store-connect
+    environment:
+      flutter: 3.41.9
+      xcode: '27.0'
+      ios_signing:
+        # Explicit preload only. The archive is pinned to the distinct
+        # profile verified against the installed distribution identity.
+        provisioning_profiles:
+          - trace_app_store
+        certificates:
+          - codemagic_distribution
+      vars:
+        BUILD_NAME: '0.1.0'
+    scripts:
+      - name: Check Trace app, build history and exact signing identity
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          [[ "$CM_TRIGGER_SOURCE" == api && "$CM_BRANCH" == ci/trace-physical-dceef3c ]] || { echo "Expected manual ci/trace-physical-dceef3c build"; exit 1; }
+          echo "Confirmed manual Trace branch $CM_BRANCH"
+          version="$(awk '/^version:/ {split($2,v,"[+]"); print v[1]}' pubspec.yaml)"
+          [[ "$version" == "$BUILD_NAME" ]] || { echo "Trace version differs from BUILD_NAME"; exit 1; }
+          echo "Confirmed Trace version $version"
+          xcode_info="$(xcodebuild -version)"
+          [[ "$xcode_info" =~ ^Xcode[[:space:]]27[.] ]] || { echo "Expected Xcode 27.x"; exit 1; }
+          printf 'Confirmed %s\n' "${xcode_info%%$'\n'*}"
+          export RUNNER_TEMP="$(mktemp -d)"
+          echo "RUNNER_TEMP=$RUNNER_TEMP" >> "$CM_ENV"
+          echo "Entering Trace signing preflight"
+          python3 scripts/codemagic_trace.py preflight
+      - name: Prepare Matrix encryption and test the callback policy
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          flutter precache --ios
+          flutter pub get --enforce-lockfile
+          for tool in curl shasum pod jq xcrun xcode-project; do
+            command -v "$tool" >/dev/null || { echo "Missing required tool: $tool"; exit 1; }
+          done
+          # Keep both rustup and Cargo scoped to this Apple Silicon build.
+          export CARGO_HOME="$RUNNER_TEMP/cargo"
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          installer="$RUNNER_TEMP/rustup-init"
+          curl --proto '=https' --tlsv1.2 -fsS --retry 2 --max-time 120 \
+            https://static.rust-lang.org/rustup/archive/1.28.2/aarch64-apple-darwin/rustup-init -o "$installer"
+          printf '%s  %s\n' 20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5 "$installer" | shasum -a 256 -c -
+          chmod 700 "$installer"
+          rust_version=1.93.1
+          targets=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios)
+          "$installer" -y --no-modify-path --profile minimal --default-toolchain "$rust_version"
+          rustup target add "${targets[@]}"
+          # flutter_vodozemac 0.7.1 CargoKit calls rustup run stable explicitly.
+          ln -s "$(rustc --print sysroot)" "$RUSTUP_HOME/toolchains/stable-aarch64-apple-darwin"
+          toolchains=$(rustup toolchain list)
+          grep -E '^stable-aarch64-apple-darwin( |$)' <<< "$toolchains"
+          compiler=$(rustup run stable rustc --version)
+          [[ "$compiler" == "rustc $rust_version "* ]]
+          echo "$compiler"
+          rustup run stable cargo --version
+          installed=$(rustup target list --installed --toolchain stable)
+          for target in "${targets[@]}"; do
+            grep -Fx "$target" <<< "$installed"
+          done
+          printf 'CARGO_HOME=%s\nRUSTUP_HOME=%s\nPATH=%s\n' "$CARGO_HOME" "$RUSTUP_HOME" "$PATH" >> "$CM_ENV"
+          flutter test --no-pub test/app/matrix_registration_test.dart test/app/ios_matrix_sso_test.dart test/app/matrix_session_controller_test.dart test/app/restored_session_test.dart
+      - name: Export only an internal TestFlight archive
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          xcode-project use-profiles --project ios/Runner.xcodeproj --profile "$RUNNER_TEMP/Trace.mobileprovision"
+          plutil -replace testFlightInternalTestingOnly -bool YES "$HOME/export_options.plist"
+          plutil -replace manageAppVersionAndBuildNumber -bool NO "$HOME/export_options.plist"
+          flutter build ipa --target=lib/main.dart --release --no-tree-shake-icons \
+            --build-name="$BUILD_NAME" --build-number="$TRACE_BUILD_NUMBER" \
+            --export-options-plist="$HOME/export_options.plist"
+      - name: Validate the signed IPA before making it publishable
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          export BUILD_NUMBER="$TRACE_BUILD_NUMBER"
+          shopt -s nullglob
+          ipas=(build/ios/ipa/*.ipa)
+          [[ ${#ipas[@]} == 1 ]]
+          unzip -q "${ipas[0]}" -d "$RUNNER_TEMP/verified"
+          app="$RUNNER_TEMP/verified/Payload/Runner.app"
+          codesign --verify --deep --strict "$app"
+          [[ $(lipo -archs "$app/Runner") == arm64 ]]
+          [[ $(plutil -extract testFlightInternalTestingOnly raw "$HOME/export_options.plist") == true ]]
+          echo "Verified signed arm64 internal export"
+          plist="$app/Info.plist"
+          [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
+          [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$BUILD_NAME" ]]
+          [[ $(plutil -extract CFBundleVersion raw "$plist") == "$BUILD_NUMBER" ]]
+          [[ $(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist") == trace ]]
+          for key in NSCameraUsageDescription NSPhotoLibraryUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
+            expected=$(plutil -extract "$key" raw ios/Runner/Info.plist)
+            [[ -n "$expected" && $(plutil -extract "$key" raw "$plist") == "$expected" ]]
+          done
+          codesign -d --xml --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          info = plistlib.loads((tmp / 'verified/Payload/Runner.app/Info.plist').read_bytes())
+          if info.get('FlutterDeepLinkingEnabled') is not False:
+              raise SystemExit('Flutter must not route SSO callbacks as pages')
+          print('Verified signed trace callback scheme and app_links routing')
+          profile = plistlib.loads((tmp / 'profile.plist').read_bytes())['Entitlements']
+          signed = plistlib.loads((tmp / 'signed.plist').read_bytes())
+          for key in ('application-identifier', 'com.apple.developer.team-identifier'):
+              if not signed.get(key) or signed[key] != profile[key]:
+                  raise SystemExit('Signed app identity mismatch')
+          if signed.get('get-task-allow') or any(k not in profile for k in signed):
+              raise SystemExit('Unexpected signed capability')
+          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 15:
+              raise SystemExit('Build must supersede 15.1')
+          print('Verified privacy strings, distribution entitlements and team identity')
+          PY
+          sdk=$(plutil -extract DTSDKName raw "$plist")
+          [[ "$sdk" =~ ^iphoneos([0-9]+) && ${BASH_REMATCH[1]} -ge 26 ]]
+          echo "Verified de.khonager.trace $BUILD_NAME ($BUILD_NUMBER) SDK $sdk"
+
+          python3 scripts/codemagic_trace.py verify
+          mkdir -p qualified
+          mv "${ipas[0]}" qualified/Trace-internal.ipa
+    artifacts:
+      - qualified/Trace-internal.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        # The upload itself goes to TestFlight. No beta review or external groups.
+        submit_to_testflight: false
+        submit_to_app_store: false
