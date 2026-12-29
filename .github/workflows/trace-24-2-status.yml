@@ -1,0 +1,26 @@
+name: Read Trace 24.2 internal availability
+on:
+  push:
+    branches: [check/trace-internal-24-2]
+permissions:
+  contents: read
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: dceef3c880cceb73cb2148eb87743aa9e0d3f9ed
+      - run: pipx install codemagic-cli-tools==0.73.0
+      - name: Check only existing internal build 24.2
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          BUILD_NAME: '0.1.0'
+          BUILD_NUMBER: '24.2'
+        run: |
+          python="$(pipx environment --value PIPX_LOCAL_VENVS)/codemagic-cli-tools/bin/python"
+          "$python" scripts/testflight.py verify
