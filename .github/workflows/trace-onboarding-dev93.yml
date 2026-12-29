@@ -1,0 +1,76 @@
+name: Trace Android onboarding qualification
+on:
+  push:
+    branches: [qa/trace-onboarding-dev93]
+    paths: ['.github/workflows/trace-onboarding-dev93.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - name: Verify exact Development package and installation identity
+        run: |
+          curl -fsSL --retry 2 https://github.com/khonager/Trace/releases/download/dev-latest/Trace-unstable-android.apk -o trace.apk
+          echo "2c728d8c8b3dd814c2410f17e2bc747b32e5512ada35b38b57cf0da9541f78c9  trace.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.1"
+          "$tools/apksigner" verify --print-certs trace.apk > signer.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 2c7fa2179a0139612d684cc87758b7ead79e1298db6a10bb6a4b49c4c41def3c' signer.txt
+          "$tools/aapt" dump badging trace.apk > badging.txt
+          grep -F "package: name='chat.trace.client' versionCode='93' versionName='0.1.0-dev.93'" badging.txt
+          grep "^native-code:" badging.txt
+      - name: Boot a disposable Android 35 phone
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          image="system-images;android-35;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "$image"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n trace -k "$image" -d pixel_5
+          "$ANDROID_HOME/emulator/emulator" -avd trace -no-snapshot -no-window -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 3; done' || { tail -20 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb install trace.apk
+      - name: Launch signed app, inspect both entry paths and reject synthetic unsolicited callback
+        run: |
+          python3 -u - <<'PY'
+          import re, subprocess, time, xml.etree.ElementTree as ET
+          pkg = 'chat.trace.client'
+          def shell(*args):
+              return subprocess.check_output(['adb','shell',*args],timeout=35,text=True).strip()
+          def check(label,tap=False):
+              for attempt in range(8):
+                  time.sleep(1)
+                  shell('uiautomator','dump','/sdcard/trace-ui.xml')
+                  root=ET.fromstring(shell('cat','/sdcard/trace-ui.xml'))
+                  for node in root.iter('node'):
+                      if node.get('package')!=pkg: continue
+                      if not any(label in node.get(attr,'') for attr in ['text','content-desc']): continue
+                      print('Rendered',label)
+                      if tap:
+                          a,b,c,d=map(int,re.findall(r'\d+',node.get('bounds')))
+                          shell('input','tap',str((a+c)//2),str((b+d)//2))
+                      return
+              raise SystemExit('Missing UI element: '+label)
+          def launch():
+              shell('am','start','-W','-n',pkg+'/.MainActivity')
+              check('Sign in to Matrix')
+              check('matrix.org')
+          launch()
+          check('Create account',True)
+          check('Create a Matrix account')
+          check('Choose homeserver',True)
+          check('Use another homeserver',True)
+          check('Homeserver')
+          shell('am','force-stop',pkg)
+          launch()
+          print('Dispatching synthetic unbound login URI through Android')
+          response=shell('am','start','-W','-a','android.intent.action.VIEW','-d',"'trace://login?state=invalid&loginToken=fixture'",'-p',pkg)
+          assert 'Status: ok' in response
+          check('Sign in to Matrix')
+          print('Signed app launched twice and stayed signed out')
+          PY
