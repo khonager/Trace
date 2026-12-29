@@ -58,3 +58,26 @@ Before release, test two signed-in devices and a compatible legacy Matrix client
 The implementation follows the installed Matrix 10.2.2 SDK API. Its
 [VoIP documentation](https://github.com/famedly/matrix-dart-sdk/blob/main/lib/src/voip/README.md)
 explains the delegate and one-to-one signalling model.
+
+## Delayed signalling investigation
+
+Staged only. In matrix 10.2.2 Client._handleToDeviceEvents reads room_id
+and session_id from the outer encrypted content instead of the decrypted
+room key. A late session can update Timeline without reaching onCallEvents.
+The SDK pending queue also compares content.event_id instead of the event
+envelope ID. These are possible failure paths, not a device diagnosis.
+
+This experiment tracks at most 64 recent unresolved sync events from
+eligible foreground DMs. It retries on the SDK room-key signal, rechecks
+privacy and membership, and submits only recognized live call events to
+the existing VoIP stream. No guesses based on encrypted placeholders.
+Test the timing race with ordinary SDK dispatch, key requests when no
+timeline is open, invite and ICE ordering, glare, hangup and timeouts on
+real phones before releasing. Check both directions and TURN across NAT.
+Do not treat UI tests as audio qualification.
+
+Then expose Call from the chat overflow menu through the same controller.
+Show the contact avatar and distinguish preparing, ringing, connecting,
+active with elapsed time, ended, and actionable failure. Include answer,
+decline, hangup and mute. Only show supported audio routes. Background
+ringing depends on push and separate native calling integration.

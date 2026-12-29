@@ -1,3 +1,4 @@
+import 'package:trace/infrastructure/matrix/late_call_signals.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
@@ -18,6 +19,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
            platformMediaDevices ?? rtc.navigator.mediaDevices,
        _createEmptyStream = createEmptyStream ?? rtc.createLocalMediaStream {
     _media = _VoiceMediaDevices(this);
+    _lateSignals = LateCallSignals(_client, _allowed);
     runZonedGuarded(
       () {
         _voip = _TraceVoIP(_client, this);
@@ -32,6 +34,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     );
   }
   final matrix.Client _client;
+  late final LateCallSignals _lateSignals;
   final interfaces.MediaDevices _platformMediaDevices;
   final Future<rtc.MediaStream> Function(String) _createEmptyStream;
   late final matrix.VoIP _voip;
@@ -91,6 +94,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   }) {
     _foreground = foreground;
     _roomAllowed = roomAllowed;
+    _lateSignals.prune();
     final call = current;
     if (call != null && !_allowed(call.roomId)) {
       // Invalidate pending microphone/ICE work even if no session exists yet.
@@ -343,6 +347,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   Future<void> close() async {
     _closed = true;
     _foreground = false;
+    await _lateSignals.close();
     await end();
     for (final session in _listeners.keys.toList()) {
       await _release(session);
