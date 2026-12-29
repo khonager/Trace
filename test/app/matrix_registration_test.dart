@@ -109,8 +109,9 @@ void main() {
               posts++;
               return http.Response('{"errcode":"M_USER_IN_USE"}', 400);
             }
-            if (req.url.path.startsWith('/.well-known'))
+            if (req.url.path.startsWith('/.well-known')) {
               return http.Response('', 404);
+            }
             return http.Response(
               '{"flows":[{"type":"m.login.password"}]}',
               200,
