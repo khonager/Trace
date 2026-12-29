@@ -12,7 +12,9 @@ import 'package:trace/features/settings/presentation/settings_page.dart';
 enum TracePage { chats, calls, settings }
 
 class TraceHomeShell extends StatefulWidget {
-  const TraceHomeShell({super.key, this.controller});
+  const TraceHomeShell({super.key, this.controller, this.appearance});
+
+  final AppearanceSettings? appearance;
 
   final MatrixSessionController? controller;
 
@@ -26,7 +28,7 @@ class _TraceHomeShellState extends State<TraceHomeShell>
   LockController? _locks;
   bool _foreground = true;
   TracePage _page = TracePage.chats;
-  final AppearanceSettings _appearance = AppearanceSettings();
+  late final _appearance = widget.appearance ?? AppearanceSettings();
 
   @override
   void initState() {
@@ -39,7 +41,9 @@ class _TraceHomeShellState extends State<TraceHomeShell>
     if (client is CallingClientPort) {
       _calls = (client as CallingClientPort).calls;
     }
-    unawaited(_appearance.load().catchError((Object _) {}));
+    if (widget.appearance == null) {
+      unawaited(_appearance.load().catchError((Object _) {}));
+    }
   }
 
   @override
@@ -76,7 +80,7 @@ class _TraceHomeShellState extends State<TraceHomeShell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _calls?.setAvailability(foreground: false, roomAllowed: (_) => false);
-    _appearance.dispose();
+    if (widget.appearance == null) _appearance.dispose();
     super.dispose();
   }
 

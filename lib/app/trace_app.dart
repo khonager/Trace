@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:trace/features/lock/privacy_routes.dart';
 import 'package:trace/features/lock/lock_widgets.dart';
 import 'package:trace/features/auth/presentation/restored_session_gate.dart';
@@ -16,10 +19,29 @@ void runTraceApp(MatrixSessionController controller) {
   runApp(TraceApp(controller: controller));
 }
 
+ThemeData _darkTheme() => ThemeData(
+  colorScheme: ColorScheme.fromSeed(
+    seedColor: const Color(0xFF889EAE),
+    brightness: Brightness.dark,
+  ).copyWith(
+    primary: const Color(0xFFD1E6F8),
+    onPrimary: const Color(0xFF102331),
+    surface: const Color(0xFF191C20),
+    onSurface: const Color(0xFFF1F3F6),
+    surfaceContainer: const Color(0xFF24282D),
+    surfaceContainerHigh: const Color(0xFF333A42),
+    secondaryContainer: const Color(0xFF314D62),
+    onSecondaryContainer: const Color(0xFFE5F3FF),
+  ),
+  scaffoldBackgroundColor: const Color(0xFF111417),
+  useMaterial3: true,
+);
+
 void runTraceBootstrapError(Object error) {
   runApp(
     MaterialApp(
       title: 'Trace',
+      darkTheme: _darkTheme(),
       home: Scaffold(
         body: SafeArea(
           child: Center(
@@ -69,6 +91,29 @@ class TraceApp extends StatefulWidget {
 }
 
 class _TraceAppState extends State<TraceApp> {
+  final _appearance = AppearanceSettings();
+  ThemeMode _mode = ThemeMode.system;
+
+  @override
+  void initState() {
+    super.initState();
+    _appearance.addListener(_syncTheme);
+    unawaited(_appearance.load().catchError((Object _) {}));
+  }
+
+  void _syncTheme() {
+    if (_mode != _appearance.themeMode) {
+      setState(() => _mode = _appearance.themeMode);
+    }
+  }
+
+  @override
+  void dispose() {
+    _appearance.removeListener(_syncTheme);
+    _appearance.dispose();
+    super.dispose();
+  }
+
   final _navigatorKey = GlobalKey<NavigatorState>();
   final _privacyRoutes = PrivacyRoutes();
   MatrixSessionController? get controller => widget.controller;
@@ -80,6 +125,8 @@ class _TraceAppState extends State<TraceApp> {
       navigatorObservers: [_privacyRoutes],
       title: 'Trace',
       debugShowCheckedModeBanner: false,
+      themeMode: _mode,
+      darkTheme: _darkTheme(),
       theme: ThemeData(
         colorScheme: const ColorScheme.light(
           primary: Color(0xFF202124),
@@ -113,14 +160,16 @@ class _TraceAppState extends State<TraceApp> {
               ),
             ),
       home: controller == null
-          ? const TraceHomeShell()
-          : _SessionGate(controller: controller!),
+          ? TraceHomeShell(appearance: _appearance)
+          : _SessionGate(controller: controller!, appearance: _appearance),
     );
   }
 }
 
 class _SessionGate extends StatelessWidget {
-  const _SessionGate({required this.controller});
+  const _SessionGate({required this.controller, required this.appearance});
+
+  final AppearanceSettings appearance;
 
   final MatrixSessionController controller;
 
@@ -133,6 +182,7 @@ class _SessionGate extends StatelessWidget {
         if (snapshot.isLoggedIn) {
           return TraceHomeShell(
             key: ValueKey(controller.activeProfileId),
+            appearance: appearance,
             controller: controller,
           );
         }

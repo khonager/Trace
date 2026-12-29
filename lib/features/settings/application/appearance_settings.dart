@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/gif_suggestions.dart';
 
@@ -11,6 +11,16 @@ class AppearanceSettings extends ChangeNotifier {
   final GifSuggestions gifSource;
   // Keep consent for the old single-keyword policy separate.
   static const _onlineConsent = 'onlineGifsPhraseConsentV1';
+  ThemeMode themeMode = ThemeMode.system;
+
+  void setThemeMode(ThemeMode value) {
+    if (value == themeMode) return;
+    themeMode = value;
+    _schedule('themeMode', value.name);
+    notifyListeners();
+    unawaited(flush().catchError((Object _) {}));
+  }
+
   bool onlineGifs = false;
   String mediaProvider = 'primary';
   void selectMediaProvider(String value) {
@@ -35,6 +45,11 @@ class AppearanceSettings extends ChangeNotifier {
 
   Future<void> load() async {
     final preferences = await SharedPreferences.getInstance();
+    themeMode = switch (preferences.getString('${_prefix}themeMode')) {
+      'dark' => ThemeMode.dark,
+      'light' => ThemeMode.light,
+      _ => ThemeMode.system,
+    };
     stickerSize = (preferences.getDouble('${_prefix}stickerSize') ?? 144).clamp(
       64.0,
       256.0,
@@ -104,6 +119,7 @@ class AppearanceSettings extends ChangeNotifier {
   );
 
   Future<void> reset() async {
+    themeMode = ThemeMode.system;
     stickerSize = 144;
     chatPeekWidth = 28;
     mediaSuggestions = false;
@@ -115,6 +131,7 @@ class AppearanceSettings extends ChangeNotifier {
     backgroundBlur = 48;
     notifyListeners();
     _pending.addAll({
+      'themeMode': themeMode.name,
       'stickerSize': stickerSize,
       'chatPeekWidth': chatPeekWidth,
       'mediaProvider': mediaProvider,

@@ -64,6 +64,10 @@ class SettingsPage extends StatelessWidget {
           },
         ),
         const SizedBox(height: 24),
+        if (appearance != null) ...[
+          _AppearanceCard(settings: appearance),
+          const SizedBox(height: 12),
+        ],
         if (account == null)
           const Text(
             'Account, privacy, notifications, and experiments will live here.',
@@ -99,10 +103,6 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          if (appearance != null) ...[
-            _AppearanceCard(settings: appearance),
-            const SizedBox(height: 12),
-          ],
           Card(
             child: ExpansionTile(
               key: const Key('profile-switcher'),
@@ -747,6 +747,27 @@ class _AppearanceCard extends StatelessWidget {
         title: const Text('Appearance'),
         subtitle: const Text('Shape the chat view on this device'),
         children: [
+          ListTile(
+            title: const Text('Theme'),
+            trailing: DropdownButton<ThemeMode>(
+              key: const Key('appearance-theme'),
+              value: settings.themeMode,
+              items: [
+                for (final mode in ThemeMode.values)
+                  DropdownMenuItem(
+                    value: mode,
+                    child: Text(switch (mode) {
+                      ThemeMode.system => 'System',
+                      ThemeMode.light => 'Light',
+                      ThemeMode.dark => 'Dark',
+                    }),
+                  ),
+              ],
+              onChanged: (mode) {
+                if (mode != null) settings.setThemeMode(mode);
+              },
+            ),
+          ),
           SwitchListTile(
             key: const Key('media-suggestions-switch'),
             title: const Text('Suggest GIFs and stickers'),

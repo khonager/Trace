@@ -1,9 +1,44 @@
+import 'package:flutter/material.dart';
+import 'package:trace/app/trace_app.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/settings/application/appearance_settings.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('switch the app theme and reopen Trace', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final app = find.byType(MaterialApp);
+    ThemeMode? mode() => tester.widget<MaterialApp>(app).themeMode;
+
+    Future<void> select(String label) async {
+      await tester.tap(find.byKey(const Key('appearance-theme')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(const TraceApp());
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.system);
+    await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('appearance-theme')));
+    await tester.pumpAndSettle();
+    await select('Light');
+    expect(mode(), ThemeMode.light);
+    await select('Dark');
+    expect(mode(), ThemeMode.dark);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(const TraceApp());
+    await tester.pumpAndSettle();
+    expect(mode(), ThemeMode.dark);
+    final context = tester.element(find.byKey(const Key('page-toolbar')));
+    expect(Theme.of(context).brightness, Brightness.dark);
+  });
 
   test(
     'appearance choices persist and Trace defaults can be restored',
