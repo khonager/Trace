@@ -36,7 +36,7 @@ def internal(build):
 
 def main():
     apps = fetch("apps", **{"filter[bundleId]": "de.khonager.trace"})
-    if len(apps) != 1:
+    if len(apps) != 1 or apps[0]["id"] != "6852564378":
         sys.exit("No unique accessible App Store Connect record for de.khonager.trace.")
     version = os.environ["BUILD_NAME"]
     filters = {"filter[app]": apps[0]["id"], "filter[preReleaseVersion.platform]": "IOS",
@@ -73,7 +73,8 @@ def main():
             if state == "VALID":
                 if internal(build):
                     return
-                sys.exit("Check export compliance and internal group assignment in TestFlight.")
+                if _ >= 10:
+                    sys.exit("Check export compliance and internal group assignment in TestFlight.")
             if state in ("FAILED", "INVALID"):
                 sys.exit("Apple could not process this build.")
         time.sleep(30)
