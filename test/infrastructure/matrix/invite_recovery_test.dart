@@ -8,6 +8,9 @@ import 'package:trace/infrastructure/matrix/matrix_dart_client_adapter.dart';
 
 class _Db implements m.DatabaseApi {
   @override
+  Future<m.User?> getUser(String id, m.Room room) async =>
+      m.User(id, room: room, membership: "join", displayName: "Fixture");
+  @override
   Future<void> transaction(Future<void> Function() action) => action();
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
