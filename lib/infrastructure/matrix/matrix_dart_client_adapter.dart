@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:trace/app/matrix_registration.dart';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:matrix/encryption.dart' as encryption;
@@ -121,6 +122,10 @@ final class MatrixDartClientAdapter
     _publish();
     try {
       await _client.checkHomeserver(request.homeserver);
+      if (_client.homeserver?.scheme != 'https' &&
+          request.homeserver.host != 'localhost') {
+        throw const FormatException('Insecure homeserver.');
+      }
       switch (request) {
         case PasswordLoginRequest():
           await _client.login(
@@ -148,8 +153,11 @@ final class MatrixDartClientAdapter
         _publishError(failure);
         throw failure;
       }
-      _publishError(error);
-      rethrow;
+      final failure = Exception(
+        matrixAuthError(error is matrix.MatrixException ? error.errcode : ''),
+      );
+      _publishError(failure);
+      throw failure;
     }
   }
 
@@ -166,7 +174,11 @@ final class MatrixDartClientAdapter
     if (!supportsSso) {
       throw Exception('This homeserver does not offer browser sign-in.');
     }
-    return homeserver.resolve(
+    final api = _client.homeserver!;
+    if (api.scheme != 'https' && homeserver.host != 'localhost') {
+      throw const FormatException('Insecure homeserver.');
+    }
+    return api.resolve(
       '_matrix/client/v3/login/sso/redirect?redirectUrl=${Uri.encodeQueryComponent(callback.toString())}',
     );
   }

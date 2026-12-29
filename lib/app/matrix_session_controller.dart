@@ -70,7 +70,12 @@ class MatrixSessionController extends ChangeNotifier
   String? _actionError;
   bool _disposed = false;
   late final IosMatrixSso? _iosSso =
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
+      !kIsWeb &&
+          const {
+            TargetPlatform.iOS,
+            TargetPlatform.android,
+            TargetPlatform.macOS,
+          }.contains(defaultTargetPlatform)
       ? IosMatrixSso(_secureStorage)
       : null;
   final AppLinks _appLinks = AppLinks();
@@ -133,7 +138,7 @@ class MatrixSessionController extends ChangeNotifier
           },
         );
     // On iOS app_links delivers the initial URL through this same stream.
-    if (_iosSso != null) {
+    if (_iosSso != null && defaultTargetPlatform == TargetPlatform.iOS) {
       notifyListeners();
       return;
     }
@@ -164,7 +169,21 @@ class MatrixSessionController extends ChangeNotifier
   Future<bool> openLoginBrowser(Uri url) =>
       launchUrl(url, mode: LaunchMode.externalApplication);
 
-  Future<void> beginSso(String homeserver) async {
+  Future<void> cancelBrowserLogin() async {
+    await _iosSso?.clear();
+    await _deleteHint('pending_sso_homeserver');
+  }
+
+  Future<void> beginSso(String homeserver, {bool register = false}) async {
+    Uri intent(Uri url) => register
+        ? url.replace(
+            queryParameters: {
+              ...url.queryParameters,
+              'action': 'register',
+              'org.matrix.msc3824.action': 'register',
+            },
+          )
+        : url;
     await _perform(() async {
       final homeserverUri = normalizeHomeserver(homeserver);
       final ios = _iosSso;
@@ -176,7 +195,7 @@ class MatrixSessionController extends ChangeNotifier
             homeserver: homeserverUri,
             callback: callback,
           );
-          if (await openLoginBrowser(loginUrl)) {
+          if (await openLoginBrowser(intent(loginUrl))) {
             return;
           }
         } catch (_) {
@@ -199,7 +218,7 @@ class MatrixSessionController extends ChangeNotifier
         key: 'pending_sso_homeserver',
         value: homeserverUri.toString(),
       );
-      if (!await openLoginBrowser(loginUrl)) {
+      if (!await openLoginBrowser(intent(loginUrl))) {
         throw Exception('Could not open the browser for Matrix sign-in.');
       }
     });
