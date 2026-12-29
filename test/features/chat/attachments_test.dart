@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:trace/features/chat/application/configured_media_search_client.dart';
 import 'package:giphy_flutter_sdk/dto/giphy_content_request.dart';
 import 'package:trace/features/chat/presentation/giphy_picker.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -146,6 +147,70 @@ void main() {
       );
     },
   );
+  for (final sticker in [false, true]) {
+    testWidgets('GIPHY replaces unconfigured KLIPY and sends $sticker', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = AppearanceSettings()..selectMediaProvider('klipy');
+      addTearDown(settings.dispose);
+      final client = _AttachmentClient();
+      final requests = <String>[];
+      final httpClient = MockClient((r) async {
+        if (r.url.host == 'media.giphy.com') {
+          return http.Response.bytes(
+            _testGif,
+            200,
+            headers: {'content-type': 'image/gif'},
+          );
+        }
+        final kind = r.url.pathSegments[1];
+        requests.add('$kind/${r.url.queryParameters['q']}');
+        final id = kind == 'stickers' ? 'wave-sticker' : 'wave';
+        final image = {'url': 'https://media.giphy.com/$id.gif'};
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'id': id,
+                'title': 'A wave',
+                'images': {'original': image, 'fixed_width_small': image},
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      await _openChat(
+        tester,
+        client: client,
+        picker: () async => null,
+        settings: settings,
+        mediaSearch: ConfiguredMediaSearchClient(
+          giphy: GiphyMediaSearchClient(
+            apiKey: 'fixture',
+            httpClient: httpClient,
+          ),
+        ),
+      );
+      final draft = find.byKey(const Key('message-composer-room-1'));
+      await tester.enterText(draft, 'Test');
+      await _chooseComposerAction(tester, 'GIFs & stickers');
+      expect(find.textContaining('to GIPHY outside'), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('media-search-gif')), 'Random');
+      expect(requests, isEmpty);
+      await tester.tap(find.byKey(const Key('media-search-submit')));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(requests, unorderedEquals(['gifs/Random', 'stickers/Random']));
+      await _openPreview(tester, sticker: sticker);
+      expect(client.sentName, isNull);
+      await _sendPreview(tester);
+      expect(client.sentName, sticker ? 'sticker-A-wave.gif' : 'A-wave.gif');
+      expect(tester.widget<TextField>(draft).controller!.text, isEmpty);
+      expect(settings.mediaProvider, 'klipy');
+    });
+  }
   for (final sticker in [false, true]) {
     testWidgets(
       'manual ${sticker ? 'sticker' : 'GIF'} reviews a separate draft copy and only replaces after success',

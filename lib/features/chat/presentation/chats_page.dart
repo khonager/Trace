@@ -1252,7 +1252,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     });
   }
 
-  Future<void> _showStudio() async {
+  Future<void> _showStudio([String? query]) async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final room = _conversations[_activeConversation].id;
@@ -1263,7 +1263,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         draft.text == _composerController.text;
     final result = await openStudio(
       context,
-      draft.text,
+      query ?? draft.text,
       active,
       _canReplaceDraft(room),
     );
@@ -1333,11 +1333,15 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _composerController.addListener(trackEdits);
     try {
       final settings = AppearanceScope.maybeOf(context);
+      String? studioQuery;
+      final studio =
+          !_mediaSearch.isConfigured && StudioScope.of(context).available;
       final pick = await showModalBottomSheet<_MediaPick>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
         builder: (context) => _MediaSearchSheet(
+          openStudio: studio ? (query) => studioQuery = query : null,
           settings: settings,
           client: client,
           room: roomId,
@@ -1351,6 +1355,10 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       if (!current()) return;
       if (!changed && draft.selection.isValid) {
         _composerController.selection = draft.selection;
+      }
+      if (studioQuery != null && !changed) {
+        await _showStudio(studioQuery);
+        return;
       }
       if (pick == null) return;
       await _sendPickedMedia(
