@@ -1,7 +1,7 @@
 name: iOS TestFlight
 on:
   push:
-    branches: [unstable]
+    branches: [ci/trace-ios27-callback]
     paths:
       - 'ios/**'
       - 'lib/features/chat/presentation/giphy_picker.dart'
@@ -77,12 +77,15 @@ jobs:
   simulator:
     needs: preflight
     if: needs.preflight.outputs.number != '' || needs.preflight.outputs.ready != 'true'
-    runs-on: macos-26
-    timeout-minutes: 50
+    runs-on: xcode-27
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.0'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.9'
@@ -98,19 +101,39 @@ jobs:
             -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
             -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
       - name: Boot a fresh simulator
-        timeout-minutes: 9
+        timeout-minutes: 16
         run: |
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild -version
+          xcrun simctl list runtimes
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key == "com.apple.CoreSimulator.SimRuntime.iOS-27-0") | .value[] | select(.name == "iPhone 17")][0].udid')
           echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$device" -b
+          python3 -u - "$device" <<'PY'
+          import subprocess, sys, time
+          device = sys.argv[1]
+          def require(action, limit, *args):
+              start = time.monotonic()
+              print(f'Simulator readiness: {action} (limit {limit}s)')
+              try:
+                  result = subprocess.run(['xcrun', 'simctl', action, device, *args],
+                                          timeout=limit)
+              except subprocess.TimeoutExpired:
+                  sys.exit(f'Simulator readiness: {action} timed out before Trace install')
+              if result.returncode:
+                  sys.exit(f'Simulator readiness: {action} failed ({result.returncode})')
+              print(f'Simulator readiness: {action} completed in {time.monotonic()-start:.1f}s')
+          require('bootstatus', 600, '-b')
+          # Exercise SpringBoard's actual launch path before timing Trace.
+          require('launch', 180, 'com.apple.Preferences')
+          require('terminate', 45, 'com.apple.Preferences')
+          PY
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
       - name: Verify native warm and cold login callbacks
-        timeout-minutes: 11
+        timeout-minutes: 23
         run: |
           data=$(xcrun simctl get_app_container "$SIMULATOR_ID" de.khonager.trace data)
-          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data"
+          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data" --slow-simulator
       - name: Verify real Matrix startup and database on relaunch
-        timeout-minutes: 8
+        timeout-minutes: 15
         run: |
           device="$SIMULATOR_ID"
           data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
@@ -118,7 +141,15 @@ jobs:
           marker="$data/tmp/trace-login-ready"
           for attempt in 1 2; do
             rm -f "$marker"
-            xcrun simctl launch "$device" de.khonager.trace
+            echo "Starting real Matrix login launch $attempt"
+            python3 - "$device" "$attempt" <<'PY'
+          import subprocess, sys
+          try:
+              subprocess.run(['xcrun', 'simctl', 'launch', sys.argv[1], 'de.khonager.trace'],
+                             timeout=240, check=True)
+          except subprocess.TimeoutExpired:
+              sys.exit(f'Matrix login launch {sys.argv[2]} timed out after 240s')
+          PY
             for tick in {1..60}; do
               if [[ -s "$marker" ]]; then break; fi
               sleep 2
