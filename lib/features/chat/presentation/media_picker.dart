@@ -159,10 +159,11 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   }
 
   void _notice(String message) {
-    if (mounted)
+    if (mounted) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   @override

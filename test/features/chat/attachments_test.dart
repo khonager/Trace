@@ -99,6 +99,53 @@ Future<void> _sendPreview(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'All sends one pair only on submit, switching providers keeps edited copy private',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = AppearanceSettings();
+      addTearDown(settings.dispose);
+      final media = _FakeMediaSearch();
+      await _openChat(
+        tester,
+        client: _AttachmentClient(),
+        picker: () async => null,
+        mediaSearch: media,
+        settings: settings,
+      );
+      final draft = find.byKey(const Key('message-composer-room-1'));
+      await tester.enterText(draft, 'Wie schön ist das?');
+      await _chooseComposerAction(tester, 'GIFs & stickers');
+      final field = find.byKey(const Key('media-search-gif'));
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'Wie schön ist das?',
+      );
+      await tester.enterText(field, 'Wie schön');
+      await tester.pump(const Duration(seconds: 1));
+      expect(media.searches, 0);
+      await tester.tap(find.byKey(const Key('media-search-submit')));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(media.searches, 2);
+      expect(find.byKey(const Key('results-gif')), findsOneWidget);
+      expect(find.byKey(const Key('results-sticker')), findsOneWidget);
+      for (final provider in ['KLIPY', 'Matrix packs']) {
+        await tester.tap(find.byKey(const Key('media-provider')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(provider).last);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).controller!.text, 'Wie schön');
+        expect(media.searches, 2);
+      }
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(draft).controller!.text,
+        'Wie schön ist das?',
+      );
+    },
+  );
   for (final sticker in [false, true]) {
     testWidgets(
       'manual ${sticker ? 'sticker' : 'GIF'} reviews a separate draft copy and only replaces after success',

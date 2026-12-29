@@ -373,11 +373,11 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       case ComposerAction.studio:
         unawaited(_prioritizePicker(_showStudio));
       case ComposerAction.gifSearch:
-        unawaited(_prioritizePicker(() => _showMediaSearch()));
+        unawaited(_prioritizePicker(_showMediaSearch));
       case ComposerAction.localStickers:
         unawaited(_prioritizePicker(_browseLocalStickers));
       case ComposerAction.stickerSearch:
-        unawaited(_prioritizePicker(() => _showMediaSearch()));
+        unawaited(_prioritizePicker(_showMediaSearch));
     }
   }
 
