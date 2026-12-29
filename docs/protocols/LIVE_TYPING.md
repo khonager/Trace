@@ -1,6 +1,13 @@
 # Live typing extension
 
-Status: design draft; no event type is registered or implemented.
+Status: design draft. No live draft text is transmitted in Android dev.94
+or iOS 0.1.0 (24.2). No event type is registered or implemented.
+
+After first-message recovery, test two synthetic clients before any physical
+opt-in trial. Require per-recipient consent controls, recipient hiding, device
+authorization, room and sender binding, monotonic updates, short expiry and
+a few updates per second at most. Never replay offline drafts. Clear on send,
+cancel, navigation, disable or block. Do not store drafts as room history.
 
 ## Behavior
 

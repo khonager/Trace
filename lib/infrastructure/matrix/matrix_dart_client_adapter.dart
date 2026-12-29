@@ -904,6 +904,9 @@ final class MatrixDartClientAdapter
       case matrix.SyncStatus.error:
         _connectionPhase = MatrixConnectionPhase.reconnecting;
       case matrix.SyncStatus.finished:
+        if (_connectionPhase != MatrixConnectionPhase.ready) {
+          unawaited(_requestMissingKeysForOpenTimelines());
+        }
         _connectionPhase = MatrixConnectionPhase.ready;
       case matrix.SyncStatus.waitingForResponse:
       case matrix.SyncStatus.processing:
@@ -1239,7 +1242,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
         .toList(growable: false);
     _updates.add(_current);
     // New undecryptable events should start recovery without waiting for the
-    // user to tap each placeholder. The SDK deduplicates by Megolm session.
+    // user to tap each placeholder. Coalesce per room and Megolm session.
     unawaited(autoRequestMissingKeys());
   }
 
@@ -1412,6 +1415,16 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
 
   @override
   Future<int> requestMissingKeys({String? eventId}) async {
+    return _recover(eventId: eventId);
+  }
+
+  Future<int> _recover({String? eventId, bool automatic = false}) async {
+    final room = _timeline.room;
+    bool allowed() =>
+        !_closed &&
+        room.membership == matrix.Membership.join &&
+        (!automatic || !room.client.isUnknownSession);
+    if (!allowed()) return 0;
     final requestedSessions = <String>{};
     final events = <matrix.Event>[];
     for (final event in _timeline.events) {
@@ -1421,25 +1434,29 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
           event.content['can_request_session'] != true) {
         continue;
       }
-      final sessionId = event.content['session_id'] as String?;
-      final senderKey = event.content['sender_key'] as String?;
-      if (sessionId == null ||
-          senderKey == null ||
-          !requestedSessions.add('$sessionId|$senderKey')) {
+      final sessionId = event.content['session_id'];
+      final senderKey = event.content['sender_key'];
+      if (sessionId is! String ||
+          sessionId.isEmpty ||
+          (senderKey != null && senderKey is! String) ||
+          (automatic && !_claim(sessionId)) ||
+          !requestedSessions.add(sessionId)) {
         continue;
       }
       events.add(event);
     }
+    if (events.isEmpty) return 0;
     Object? firstError;
     // Limit simultaneous to-device requests when a long history is loaded.
     for (var index = 0; index < events.length; index += 4) {
+      if (!allowed()) return 0;
       try {
         await Future.wait(
           events.skip(index).take(4).map((event) async {
             await _timeline.room.client.encryption?.keyManager.request(
               _timeline.room,
               event.content['session_id'] as String,
-              event.content['sender_key'] as String,
+              event.content['sender_key'] as String?,
               onlineKeyBackupOnly: true,
             );
           }),
@@ -1455,9 +1472,9 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
     if (crypto != null) {
       for (final original in List<matrix.Event>.of(_timeline.events)) {
         if (original.type != matrix.EventTypes.Encrypted) continue;
-        final sessionId = original.content['session_id'] as String?;
-        final senderKey = original.content['sender_key'] as String?;
-        if (!requestedSessions.contains('$sessionId|$senderKey')) continue;
+        final sessionId = original.content['session_id'];
+        if (!allowed()) return 0;
+        if (!requestedSessions.contains(sessionId)) continue;
         try {
           final decrypted = await crypto.decryptRoomEvent(
             original,
@@ -1466,7 +1483,12 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
           final index = _timeline.events.indexWhere(
             (event) => event.eventId == original.eventId,
           );
-          if (index >= 0) _timeline.events[index] = decrypted;
+          if (index >= 0 &&
+              !_closed &&
+              identical(_timeline.events[index], original) &&
+              decrypted.type != matrix.EventTypes.Encrypted) {
+            _timeline.events[index] = decrypted;
+          }
         } catch (error) {
           firstError ??= error;
         }
@@ -1477,19 +1499,20 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
             event.content['can_request_session'] != true) {
           continue;
         }
-        final sessionId = event.content['session_id'] as String?;
-        final senderKey = event.content['sender_key'] as String?;
-        final session = '$sessionId|$senderKey';
-        if (sessionId == null ||
-            !requestedSessions.contains(session) ||
-            !remaining.add(session)) {
+        final sessionId = event.content['session_id'];
+        final senderKey = event.content['sender_key'];
+        if (!allowed()) return 0;
+        if (sessionId is! String ||
+            (senderKey != null && senderKey is! String) ||
+            !requestedSessions.contains(sessionId) ||
+            !remaining.add(sessionId)) {
           continue;
         }
         try {
           await crypto.keyManager.request(
             _timeline.room,
             sessionId,
-            senderKey,
+            senderKey as String?,
             tryOnlineBackup: false,
           );
         } catch (error) {
@@ -1497,7 +1520,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
         }
       }
     }
-    refresh();
+    if (!_closed) refresh();
     if (firstError != null) throw firstError;
     return events.length;
   }
@@ -1546,34 +1569,27 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
     return key is String ? key : null;
   }
 
+  // SDK 10.2.2 deduplicates maybeAutoRequest by room/session even if
+  // the initial attempt only tried backup. Retry the local decrypt and
+  // use the SDK's explicit peer request for sessions still missing.
+  final _keyAttempts = <String, DateTime>{};
+  bool _claim(String session) {
+    final now = DateTime.now();
+    _keyAttempts.removeWhere(
+      (_, at) => now.difference(at) >= const Duration(minutes: 5),
+    );
+    if (_keyAttempts.length >= 4 || _keyAttempts.containsKey(session)) {
+      return false;
+    }
+    _keyAttempts[session] = now;
+    return true;
+  }
+
   Future<void> autoRequestMissingKeys() async {
-    final requestedSessions = <String>{};
-    for (final event in _timeline.events) {
-      if (event.type != matrix.EventTypes.Encrypted ||
-          event.messageType != matrix.MessageTypes.BadEncrypted ||
-          event.content['can_request_session'] != true) {
-        continue;
-      }
-      final sessionId = event.content['session_id'] as String?;
-      final senderKey = event.content['sender_key'] as String?;
-      if (sessionId == null ||
-          senderKey == null ||
-          !requestedSessions.add('$sessionId|$senderKey')) {
-        continue;
-      }
-      try {
-        await event.room.client.encryption?.keyManager.maybeAutoRequest(
-          event.room.id,
-          sessionId,
-          senderKey,
-          tryOnlineBackup: true,
-          onlineKeyBackupOnly: false,
-          awaitRequest: true,
-        );
-      } catch (_) {
-        // A missing key may be absent from backup and offline devices. Keep
-        // the placeholder visible; users can retry the individual event.
-      }
+    try {
+      await _recover(automatic: true);
+    } catch (_) {
+      // Keep manual retry available when a backup or peer is offline.
     }
   }
 
