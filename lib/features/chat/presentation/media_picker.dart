@@ -535,6 +535,17 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     return ListView(
       children: [
         if (_source == 'klipy') const Text('Powered by KLIPY'),
+        if (!_favorites &&
+            _board.sections.values.every(
+              (s) => s.displayed == null && s.failure == null && !s.busy,
+            ))
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Text(
+              'Edit your search here. Your chat draft stays unchanged.',
+              textAlign: TextAlign.center,
+            ),
+          ),
         for (final k in _kinds) _section(k),
       ],
     );
@@ -550,6 +561,12 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         !_favorites &&
         section.displayed != null &&
         section.displayed != _query.text.trim();
+    if (!_favorites &&
+        section.displayed == null &&
+        !section.busy &&
+        section.failure == null) {
+      return const SizedBox.shrink();
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

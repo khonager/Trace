@@ -84,7 +84,7 @@ final class GiphyMediaSearchClient implements MediaSearchPort {
       {
         'api_key': _apiKey,
         'q': query.trim(),
-        'limit': '50',
+        'limit': '24',
         if (safety == MediaSearchSafety.strict) 'rating': 'g',
       },
     );
@@ -127,12 +127,22 @@ final class GiphyMediaSearchClient implements MediaSearchPort {
   MediaSearchResult? _decodeResult(Map<String, dynamic> json) {
     final images = json['images'];
     if (images is! Map) return null;
-    final preview = images['fixed_width'];
+    final preview = images['fixed_width_small'] ?? images['fixed_width'];
     final original = images['original'];
     if (preview is! Map || original is! Map) return null;
     final previewUri = Uri.tryParse(preview['url']?.toString() ?? '');
     final downloadUri = Uri.tryParse(original['url']?.toString() ?? '');
-    if (previewUri == null || downloadUri == null) return null;
+    bool allowed(Uri? uri) =>
+        uri != null &&
+        uri.scheme == 'https' &&
+        uri.userInfo.isEmpty &&
+        uri.host.endsWith('.giphy.com');
+    if (previewUri == null ||
+        downloadUri == null ||
+        !allowed(previewUri) ||
+        !allowed(downloadUri)) {
+      return null;
+    }
     return MediaSearchResult(
       id: json['id']?.toString() ?? downloadUri.toString(),
       title: json['title']?.toString().trim().isNotEmpty == true

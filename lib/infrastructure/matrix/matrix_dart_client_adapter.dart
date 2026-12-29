@@ -19,6 +19,7 @@ matrix.Client createMatrixDartClient({
   return matrix.Client(
     clientName,
     database: database,
+    importantStateEvents: {roomPack, oldRoomPack},
     supportedLoginTypes: const {
       matrix.AuthenticationTypes.password,
       matrix.AuthenticationTypes.sso,
@@ -374,7 +375,7 @@ final class MatrixDartClientAdapter
     DownloadedMedia media,
   ) async {
     final target = _room(room);
-    if (target.encrypted) {
+    if (target.encrypted || !target.canSendEvent(matrix.EventTypes.Sticker)) {
       // Re-upload through the existing encrypted file path, never send a
       // reference to a publicly readable pack image in an encrypted room.
       await sendFile(
@@ -405,11 +406,12 @@ final class MatrixDartClientAdapter
       name: name,
       mimeType: mimeType,
     );
-    await _room(roomId).sendFileEvent(
+    final sent = await _room(roomId).sendFileEvent(
       file,
       txid: 'trace-file-${DateTime.now().microsecondsSinceEpoch}',
       displayPendingEvent: true,
     );
+    if (sent == null) throw StateError('Media delivery was not confirmed.');
   }
 
   @override
@@ -1243,13 +1245,17 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
 
   bool _shouldShow(matrix.Event event) =>
       event.type == matrix.EventTypes.Message ||
+      event.type == matrix.EventTypes.Sticker ||
       event.type == matrix.EventTypes.Encrypted ||
       event.type == matrix.EventTypes.RoomName ||
       event.type == matrix.EventTypes.RoomTopic;
 
   MatrixMessage _mapEvent(matrix.Event event) {
     final undecryptable = event.type == matrix.EventTypes.Encrypted;
-    final system = event.type != matrix.EventTypes.Message && !undecryptable;
+    final system =
+        event.type != matrix.EventTypes.Message &&
+        event.type != matrix.EventTypes.Sticker &&
+        !undecryptable;
     final sender = event.senderFromMemoryOrFallback;
     final loadedSender = _senders[event.senderId];
     if (_senderLoads.add(event.senderId)) unawaited(_loadSender(event));
@@ -1282,7 +1288,8 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
         matrix.EventStatus.synced => MatrixMessageDelivery.synced,
       },
       kind: switch (event.messageType) {
-        matrix.MessageTypes.Image => MatrixMessageKind.image,
+        matrix.MessageTypes.Image ||
+        matrix.MessageTypes.Sticker => MatrixMessageKind.image,
         matrix.MessageTypes.Video => MatrixMessageKind.video,
         matrix.MessageTypes.Audio => MatrixMessageKind.audio,
         matrix.MessageTypes.File => MatrixMessageKind.file,

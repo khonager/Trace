@@ -106,7 +106,7 @@ void main() {
 
     expect(requestedUri.path, '/v1/stickers/search');
     expect(requestedUri.queryParameters['api_key'], 'app-key');
-    expect(requestedUri.queryParameters['limit'], '50');
+    expect(requestedUri.queryParameters['limit'], '24');
     expect(requestedUri.queryParameters.containsKey('rating'), isFalse);
     expect(results.map((result) => result.id), ['sticker-one', 'sticker-two']);
     expect(results.first.source, 'GIPHY');
