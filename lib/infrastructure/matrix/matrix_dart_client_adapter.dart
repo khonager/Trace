@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:trace/features/chat/application/matrix_packs.dart';
+import 'package:trace/features/chat/application/media_search.dart';
 import 'package:trace/app/matrix_registration.dart';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show compute;
@@ -36,6 +38,7 @@ matrix.Client createMatrixDartClient({
 final class MatrixDartClientAdapter
     implements
         MatrixClientPort,
+        MatrixPacks,
         MatrixAccountManagementPort,
         MatrixRecoveryPort,
         CallingClientPort {
@@ -262,6 +265,132 @@ final class MatrixDartClientAdapter
       emoji,
       txid: 'trace-reaction-${DateTime.now().microsecondsSinceEpoch}',
     );
+  }
+
+  @override
+  List<MediaSearchResult> stickers(String roomId) {
+    final result = <MediaSearchResult>[];
+    for (final room in _client.rooms.where(
+      (r) => r.membership == matrix.Membership.join,
+    )) {
+      final seen = <String>{};
+      for (final type in [roomPack, oldRoomPack]) {
+        final states = room.states[type];
+        if (states == null) continue;
+        for (final entry in states.entries) {
+          if (!seen.add(entry.key)) continue;
+          if (room.id != roomId &&
+              ![globalPacks, oldGlobalPacks].any((event) {
+                final rooms = _client.accountData[event]?.content['rooms'];
+                return rooms is Map &&
+                    rooms[room.id] is Map &&
+                    (rooms[room.id] as Map).containsKey(entry.key);
+              })) {
+            continue;
+          }
+          result.addAll(
+            readPack(
+              room.id,
+              entry.key,
+              entry.value.content,
+              label: room.getLocalizedDisplayname(),
+            ),
+          );
+        }
+      }
+    }
+    final personal = _client.accountData['im.ponies.user_emotes'];
+    if (personal != null) {
+      result.addAll(readPack('', '', personal.content, label: 'Personal'));
+    }
+    return result;
+  }
+
+  @override
+  bool canPublishPack(String roomId) {
+    final room = _room(roomId);
+    return room.membership == matrix.Membership.join &&
+        room.canChangeStateEvent(roomPack);
+  }
+
+  @override
+  Future<void> publishSticker(
+    String roomId,
+    String code,
+    String mime,
+    Uint8List bytes,
+  ) async {
+    if (!canPublishPack(roomId) ||
+        !RegExp(r'^[a-zA-Z0-9_-]{1,48}$').hasMatch(code) ||
+        bytes.isEmpty ||
+        bytes.length > 5 * 1024 * 1024) {
+      throw StateError('Sticker not allowed');
+    }
+    final key = 'trace.${DateTime.now().microsecondsSinceEpoch}';
+    final url = await _client.uploadContent(
+      bytes,
+      filename: code,
+      contentType: mime,
+    );
+    await _client.setRoomStateWithKey(roomId, roomPack, key, {
+      'pack': {
+        'display_name': code,
+        'usage': ['sticker'],
+      },
+      'images': {
+        code: {
+          'url': url.toString(),
+          'body': code,
+          'info': {'size': bytes.length, 'mimetype': mime},
+        },
+      },
+    });
+  }
+
+  @override
+  Future<void> enablePack(String room, String key) async {
+    if (_room(room).membership != matrix.Membership.join) {
+      throw StateError('Membership required');
+    }
+    final user = _client.userID!;
+    Map<String, Object?> data;
+    try {
+      data = await _client.getAccountData(user, globalPacks);
+    } on matrix.MatrixException catch (e) {
+      if (e.errcode != 'M_NOT_FOUND') rethrow;
+      data = {};
+    }
+    final rooms = Map<String, Object?>.from(data['rooms'] as Map? ?? {});
+    final keys = Map<String, Object?>.from(rooms[room] as Map? ?? {});
+    keys[key] = {};
+    rooms[room] = keys;
+    await _client.setAccountData(user, globalPacks, {...data, 'rooms': rooms});
+  }
+
+  @override
+  Future<void> sendPackSticker(
+    String room,
+    MediaSearchResult result,
+    DownloadedMedia media,
+  ) async {
+    final target = _room(room);
+    if (target.encrypted) {
+      // Re-upload through the existing encrypted file path, never send a
+      // reference to a publicly readable pack image in an encrypted room.
+      await sendFile(
+        roomId: room,
+        name: 'sticker-${result.id}.${media.mimeType.split('/').last}',
+        bytes: media.bytes,
+        mimeType: media.mimeType,
+      );
+      return;
+    }
+    final event = await target.sendEvent({
+      'body': result.title,
+      'url': result.downloadUri.toString(),
+      'info': {'mimetype': media.mimeType, 'size': media.bytes.length},
+    }, type: 'm.sticker');
+    if (event == null) throw StateError('Sticker was not sent');
   }
 
   @override

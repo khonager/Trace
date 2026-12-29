@@ -20,11 +20,18 @@ final class SharedPreferencesMediaFavoriteStore implements MediaFavoriteStore {
     final encoded =
         preferences.getStringList('$_preferenceKeyPrefix.${kind.name}') ??
         const [];
-    return encoded
+    final safe = encoded
         .map(_decode)
         .whereType<MediaSearchResult>()
+        .where(
+          (r) => !const {"GIPHY", "KLIPY"}.contains(r.source.toUpperCase()),
+        )
         .take(mediaFavoriteLimitPerKind)
         .toList(growable: false);
+    if (safe.length != encoded.length) {
+      await save(kind, safe);
+    }
+    return safe;
   }
 
   @override
@@ -36,6 +43,9 @@ final class SharedPreferencesMediaFavoriteStore implements MediaFavoriteStore {
     await preferences.setStringList(
       '$_preferenceKeyPrefix.${kind.name}',
       favorites
+          .where(
+            (r) => !const {"GIPHY", "KLIPY"}.contains(r.source.toUpperCase()),
+          )
           .take(mediaFavoriteLimitPerKind)
           .map(_encode)
           .toList(growable: false),

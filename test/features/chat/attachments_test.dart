@@ -74,8 +74,16 @@ final _testGif = base64Decode(
   'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
 );
 
-Future<void> _openPreview(WidgetTester tester) async {
-  await tester.tap(find.byKey(const Key('media-search-result-wave')));
+Future<void> _openPreview(WidgetTester tester, {bool sticker = false}) async {
+  await tester.tap(
+    find.byKey(
+      Key(
+        sticker
+            ? 'media-search-result-wave-sticker'
+            : 'media-search-result-wave',
+      ),
+    ),
+  );
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));
   await tester.runAsync(
@@ -109,10 +117,8 @@ void main() {
         );
         final field = find.byKey(const Key('message-composer-room-1'));
         final controller = tester.widget<TextField>(field).controller!;
-        final label = sticker ? 'Search stickers' : 'Search GIFs';
-        final query = find.byKey(
-          Key(sticker ? 'media-search-sticker' : 'media-search-gif'),
-        );
+        const label = 'GIFs & stickers';
+        final query = find.byKey(const Key('media-search-gif'));
         final draft = sticker ? 'Random' : 'Test';
         final edited = sticker ? 'Test' : 'Random';
         await tester.enterText(field, draft);
@@ -123,9 +129,7 @@ void main() {
         expect(search.searches, 0);
         await tester.enterText(query, edited);
         expect(controller.text, draft);
-        final other = find.byKey(
-          Key(sticker ? 'media-search-gif' : 'media-search-sticker'),
-        );
+        final other = find.byKey(const Key('media-search-gif'));
         await tester.tap(find.text(sticker ? 'GIFs' : 'Stickers'));
         await tester.pumpAndSettle();
         expect(tester.widget<TextField>(other).controller!.text, edited);
@@ -137,12 +141,7 @@ void main() {
           'A new phrase',
         );
         expect(search.searches, 0);
-        await tester.tap(find.byKey(const Key('media-search-submit')));
-        await tester.pumpAndSettle();
         expect(find.textContaining('outside chat encryption'), findsOneWidget);
-        expect(search.searches, 0);
-        await tester.tap(find.text('Keep editing'));
-        await tester.pumpAndSettle();
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(controller.text, draft);
@@ -156,11 +155,11 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.widget<TextField>(other).controller!.text, edited);
           await tester.tap(find.byKey(const Key('media-search-submit')));
+          await tester.pump(const Duration(milliseconds: 250));
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('confirm-media-search')));
-          await tester.pumpAndSettle();
+
           expect(search.query, edited);
-          await _openPreview(tester);
+          await _openPreview(tester, sticker: !sticker);
           expect(find.text('Replace draft and send'), findsOneWidget);
           expect(client.sentName, isNull);
         }
@@ -396,7 +395,7 @@ void main() {
 
     await tester.tap(find.byTooltip('Add'));
     await tester.pumpAndSettle();
-    await tester.longPress(find.text('Search GIFs'));
+    await tester.longPress(find.text('GIFs & stickers'));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('pinned-composer-actions')), findsOneWidget);
@@ -694,7 +693,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(terms, ['Test']);
       expect(source.lastRequest!.closed, isFalse);
-      await _chooseComposerAction(tester, 'Search stickers');
+      await _chooseComposerAction(tester, 'GIFs & stickers');
       expect(source.lastRequest!.closed, isTrue);
       delayed.complete(
         http.Response(
@@ -705,14 +704,13 @@ void main() {
       );
       await tester.pump();
       await tester.enterText(
-        find.byKey(const Key('media-search-sticker')),
+        find.byKey(const Key('media-search-gif')),
         'Random',
       );
       await tester.tap(find.byKey(const Key('media-search-submit')));
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
-      expect(manual.searches, 0);
-      await tester.tap(find.byKey(const Key('confirm-media-search')));
-      await tester.pumpAndSettle();
+
       expect(manual.query, 'Random');
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
@@ -776,14 +774,13 @@ void main() {
     expect(find.byKey(const Key('online-gifs')), findsNothing);
     expect(find.byKey(const Key('media-ideas')), findsNothing);
     expect(manual.searches, 0);
-    await _chooseComposerAction(tester, 'Search GIFs');
+    await _chooseComposerAction(tester, 'GIFs & stickers');
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
-    expect(manual.searches, 0);
-    await tester.tap(find.byKey(const Key('confirm-media-search')));
-    await tester.pumpAndSettle();
-    expect(manual.searches, 1);
+
+    expect(manual.searches, 2);
     expect(manual.query, 'waves');
     await tester.pump(const Duration(seconds: 7));
     expect(calls.length, 2);
@@ -840,11 +837,12 @@ void main() {
     expect(media.searches, 0);
     expect(media.downloads, 0);
     expect(client.sentName, isNull);
-    await _chooseComposerAction(tester, 'Search GIFs');
+    await _chooseComposerAction(tester, 'GIFs & stickers');
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
-    expect(media.searches, 1);
+    expect(media.searches, 2);
     expect(media.query, 'waves');
     expect(media.downloads, 0);
     expect(client.sentName, isNull);
@@ -856,7 +854,7 @@ void main() {
     await tester.enterText(field, 'another private draft');
     await tester.pump();
     expect(strip, findsNothing);
-    expect(media.searches, 1);
+    expect(media.searches, 2);
     expect(media.downloads, 1);
     settings.setMediaSuggestions(false);
     await tester.pumpAndSettle();
@@ -937,14 +935,15 @@ void main() {
         mediaSearch: media,
         settings: settings,
       );
-      await _chooseComposerAction(tester, 'Search GIFs');
+      await _chooseComposerAction(tester, 'GIFs & stickers');
       await tester.enterText(
         find.byKey(const Key('media-search-gif')),
         'waves',
       );
       await tester.tap(find.byKey(const Key('media-search-submit')));
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
-      expect(find.text('Search failed'), findsOneWidget);
+      expect(find.text('HTTP 429'), findsNWidgets(2));
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -953,7 +952,7 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 5));
       expect(find.byKey(const Key('online-gifs')), findsNothing);
-      expect(media.searches, 1);
+      expect(media.searches, 2);
       expect(media.downloads, 0);
       expect(client.sentName, isNull);
     },
@@ -971,10 +970,11 @@ void main() {
       mediaSearch: mediaSearch,
     );
 
-    await _chooseComposerAction(tester, 'Search GIFs');
+    await _chooseComposerAction(tester, 'GIFs & stickers');
     expect(find.text('Open web search'), findsNothing);
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
     await _openPreview(tester);
     expect(client.sentName, isNull);
@@ -999,14 +999,15 @@ void main() {
       favoriteStore: favoriteStore,
     );
 
-    await _chooseComposerAction(tester, 'Search GIFs');
+    await _chooseComposerAction(tester, 'GIFs & stickers');
     await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('media-favorite-wave')));
     await tester.pump();
 
-    expect(find.text('Favorites (1)'), findsOneWidget);
+    expect(find.byTooltip('Favorites (1)'), findsOneWidget);
     expect(favoriteStore.savedKind, MediaSearchKind.gif);
     expect(favoriteStore.favorites.single.id, 'wave');
 
@@ -1024,23 +1025,21 @@ void main() {
       mediaSearch: _FakeMediaSearch(),
     );
 
-    await _chooseComposerAction(tester, 'Search stickers');
-    await tester.enterText(
-      find.byKey(const Key('media-search-sticker')),
-      'waves',
-    );
+    await _chooseComposerAction(tester, 'GIFs & stickers');
+    await tester.enterText(find.byKey(const Key('media-search-gif')), 'waves');
     await tester.tap(find.byKey(const Key('media-search-submit')));
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
 
     final grid = tester.widget<GridView>(
-      find.byKey(const Key('media-search-results')),
+      find.byKey(const Key('results-sticker')),
     );
     final delegate =
         grid.gridDelegate as SliverGridDelegateWithMaxCrossAxisExtent;
     expect(delegate.maxCrossAxisExtent, 148);
     final preview = tester.widget<Image>(
       find.descendant(
-        of: find.byKey(const Key('media-search-result-wave')),
+        of: find.byKey(const Key('media-search-result-wave-sticker')),
         matching: find.byType(Image),
       ),
     );
@@ -1177,7 +1176,7 @@ final class _FakeMediaSearch implements MediaSearchPort {
     this.safety = safety;
     return [
       MediaSearchResult(
-        id: 'wave',
+        id: kind == MediaSearchKind.gif ? 'wave' : 'wave-sticker',
         title: 'A wave',
         previewUri: Uri.parse('https://relay.example/preview/wave'),
         downloadUri: Uri.parse('https://relay.example/download/wave'),

@@ -14,8 +14,12 @@ final class MediaSearchResult {
     required this.source,
     this.width,
     this.height,
+    this.event,
+    this.pack,
   });
 
+  final void Function(String)? event;
+  final ({String room, String key})? pack;
   final String id;
   final String title;
   final Uri previewUri;
@@ -46,7 +50,8 @@ abstract interface class MediaSearchPort {
 }
 
 final class MediaSearchException implements Exception {
-  const MediaSearchException(this.message);
+  const MediaSearchException(this.message, {this.retryAfter});
+  final Duration? retryAfter;
 
   final String message;
 

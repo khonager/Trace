@@ -12,6 +12,14 @@ class AppearanceSettings extends ChangeNotifier {
   // Keep consent for the old single-keyword policy separate.
   static const _onlineConsent = 'onlineGifsPhraseConsentV1';
   bool onlineGifs = false;
+  String mediaProvider = 'primary';
+  void selectMediaProvider(String value) {
+    mediaProvider = value;
+    _schedule('mediaProvider', value);
+    notifyListeners();
+    unawaited(flush().catchError((Object _) {}));
+  }
+
   bool onlineStickers = false;
   static const _prefix = 'appearance.v1.';
   final Map<String, Object> _pending = {};
@@ -35,6 +43,8 @@ class AppearanceSettings extends ChangeNotifier {
         .clamp(0.0, 72.0);
     mediaSuggestions =
         preferences.getBool('${_prefix}mediaSuggestions') ?? false;
+    mediaProvider =
+        preferences.getString('${_prefix}mediaProvider') ?? 'primary';
     onlineStickers = preferences.getBool("${_prefix}onlineStickers") ?? false;
     onlineGifs =
         mediaSuggestions &&
@@ -97,6 +107,7 @@ class AppearanceSettings extends ChangeNotifier {
     stickerSize = 144;
     chatPeekWidth = 28;
     mediaSuggestions = false;
+    mediaProvider = 'primary';
     onlineGifs = false;
     onlineStickers = false;
     separateGroups = false;
@@ -106,6 +117,7 @@ class AppearanceSettings extends ChangeNotifier {
     _pending.addAll({
       'stickerSize': stickerSize,
       'chatPeekWidth': chatPeekWidth,
+      'mediaProvider': mediaProvider,
       'mediaSuggestions': mediaSuggestions,
       _onlineConsent: onlineGifs,
       "onlineStickers": onlineStickers,
@@ -147,6 +159,8 @@ class AppearanceSettings extends ChangeNotifier {
       final preferences = await SharedPreferences.getInstance();
       for (final entry in values.entries) {
         switch (entry.value) {
+          case final String value:
+            await preferences.setString('$_prefix${entry.key}', value);
           case final double value:
             await preferences.setDouble('$_prefix${entry.key}', value);
           case final bool value:

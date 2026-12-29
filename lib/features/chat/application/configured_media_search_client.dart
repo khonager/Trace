@@ -1,11 +1,12 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:trace/features/chat/application/media_search.dart';
 import 'package:trace/features/chat/application/relay_media_search_client.dart';
 
-/// Combines Trace's open-web relay with GIPHY's direct client API.
+/// Select exactly one search service. Never fan a query out to a relay.
 ///
 /// Brave credentials remain on the relay. GIPHY requires client-side API
 /// calls, so its integration key is supplied as a compile-time app setting.
@@ -14,8 +15,8 @@ final class ConfiguredMediaSearchClient implements MediaSearchPort {
     RelayMediaSearchClient? relay,
     GiphyMediaSearchClient? giphy,
   }) : _providers = [
-         relay ?? RelayMediaSearchClient(),
          giphy ?? GiphyMediaSearchClient(),
+         relay ?? RelayMediaSearchClient(),
        ];
 
   final List<MediaSearchPort> _providers;
@@ -36,20 +37,10 @@ final class ConfiguredMediaSearchClient implements MediaSearchPort {
     if (providers.isEmpty) {
       throw const MediaSearchException('Media search is not configured.');
     }
-    final results = <MediaSearchResult>[];
-    Object? lastError;
-    for (final provider in providers) {
-      try {
-        results.addAll(
-          await provider.search(query: query, kind: kind, safety: safety),
-        );
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    if (results.isEmpty && lastError != null) throw lastError;
-    return results;
+    return providers.first.search(query: query, kind: kind, safety: safety);
   }
+
+  bool get usesGiphy => _configured.firstOrNull is GiphyMediaSearchClient;
 
   @override
   Future<DownloadedMedia> download(MediaSearchResult result) {
@@ -105,6 +96,7 @@ final class GiphyMediaSearchClient implements MediaSearchPort {
             'GIPHY search took too long. Try again.',
           ),
         );
+    checkMediaRateLimit(response);
     if (response.statusCode != 200) {
       throw MediaSearchException(
         'GIPHY search failed (${response.statusCode}).',
@@ -119,6 +111,17 @@ final class GiphyMediaSearchClient implements MediaSearchPort {
         .map((item) => _decodeResult(Map<String, dynamic>.from(item)))
         .whereType<MediaSearchResult>()
         .toList(growable: false);
+  }
+
+  Future<void> _track(Uri url) async {
+    try {
+      final reply = await _httpClient
+          .send(http.Request('GET', url)..followRedirects = false)
+          .timeout(const Duration(seconds: 5));
+      await reply.stream.drain<void>();
+    } catch (_) {
+      /* Analytics must never interrupt a send. */
+    }
   }
 
   MediaSearchResult? _decodeResult(Map<String, dynamic> json) {
@@ -139,6 +142,20 @@ final class GiphyMediaSearchClient implements MediaSearchPort {
       downloadUri: downloadUri,
       mimeType: 'image/gif',
       source: 'GIPHY',
+      event: (type) {
+        final analytics = json['analytics'];
+        if (analytics is! Map) return;
+        final entry = analytics[type];
+        if (entry is! Map) return;
+        final url = Uri.tryParse(entry['url']?.toString() ?? '');
+        if (url == null ||
+            url.scheme != 'https' ||
+            url.host != 'giphy-analytics.giphy.com' ||
+            url.userInfo.isNotEmpty) {
+          return;
+        }
+        unawaited(_track(url));
+      },
       width: int.tryParse(original['width']?.toString() ?? ''),
       height: int.tryParse(original['height']?.toString() ?? ''),
     );
@@ -181,5 +198,150 @@ final class GiphyMediaSearchClient implements MediaSearchPort {
       bytes: Uint8List.fromList(response.bodyBytes),
       mimeType: contentType!,
     );
+  }
+}
+
+void checkMediaRateLimit(http.Response response) {
+  if (response.statusCode != 429) return;
+  final seconds = int.tryParse(response.headers['retry-after'] ?? '') ?? 60;
+  throw MediaSearchException(
+    'Search limit reached.',
+    retryAfter: Duration(seconds: seconds < 1 ? 1 : seconds),
+  );
+}
+
+class KlipySearch implements MediaSearchPort {
+  KlipySearch(this.key, {http.Client? client})
+    : _http = client ?? http.Client();
+  final String key;
+  final http.Client _http;
+  @override
+  bool get isConfigured => RegExp(r'^[A-Za-z0-9_-]{6,160}$').hasMatch(key);
+  @override
+  Future<List<MediaSearchResult>> search({
+    required String query,
+    required MediaSearchKind kind,
+    required MediaSearchSafety safety,
+  }) async {
+    if (!isConfigured) {
+      throw const MediaSearchException('Add your KLIPY app key.');
+    }
+    final type = kind == MediaSearchKind.gif ? 'gifs' : 'stickers';
+    try {
+      final url = Uri.https('api.klipy.com', '/api/v1/$key/$type/search', {
+        'q': query,
+        'per_page': '24',
+        'page': '1',
+        'format_filter': 'gif',
+        if (safety == MediaSearchSafety.strict) 'content_filter': 'high',
+      });
+      final response = await http.Response.fromStream(
+        await _http
+            .send(http.Request('GET', url)..followRedirects = false)
+            .timeout(const Duration(seconds: 12)),
+      ).timeout(const Duration(seconds: 12));
+      checkMediaRateLimit(response);
+      if (response.statusCode != 200) {
+        throw const MediaSearchException(
+          'Check your KLIPY key and connection.',
+        );
+      }
+      final items = jsonDecode(response.body)['data']['data'] as List;
+      final results = <MediaSearchResult>[];
+      for (final item in items) {
+        if (item is! Map ||
+            item['type'] == 'ad' ||
+            item['advertisement'] != null) {
+          throw const MediaSearchException(
+            'This KLIPY feed requires advertisement support. Use a non-ad integration.',
+          );
+        }
+        final file = item['file'];
+        if (file is! Map) continue;
+        Uri? image(String size) {
+          final value = file[size]?['gif']?['url'];
+          if (value is! String) return null;
+          final uri = Uri.tryParse(value);
+          if (uri == null ||
+              uri.scheme != 'https' ||
+              uri.userInfo.isNotEmpty ||
+              !(uri.host.endsWith('.klipy.com') ||
+                  uri.host.endsWith('.klipy.co'))) {
+            return null;
+          }
+          return uri;
+        }
+
+        final original = image('hd') ?? image('md') ?? image('sm');
+        if (original == null) continue;
+        final slug = item['slug']?.toString() ?? '';
+        results.add(
+          MediaSearchResult(
+            id: item['id'].toString(),
+            source: 'KLIPY',
+            title: item['title']?.toString() ?? 'KLIPY',
+            mimeType: 'image/gif',
+            previewUri: image('xs') ?? image('sm') ?? original,
+            downloadUri: original,
+            event: (event) {
+              if (event == 'onsent' &&
+                  RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(slug)) {
+                unawaited(_share(type, slug, query));
+              }
+            },
+          ),
+        );
+      }
+      if (items.isNotEmpty && results.isEmpty) {
+        throw const MediaSearchException(
+          'No supported KLIPY images in the response.',
+        );
+      }
+      return results;
+    } on MediaSearchException {
+      rethrow;
+    } catch (_) {
+      throw const MediaSearchException(
+        'KLIPY unavailable. Check your connection.',
+      );
+    }
+  }
+
+  Future<void> _share(String type, String slug, String query) async {
+    try {
+      final request =
+          http.Request(
+              'POST',
+              Uri.https('api.klipy.com', '/api/v1/$key/$type/share/$slug'),
+            )
+            ..followRedirects = false
+            ..headers['Content-Type'] = 'application/json'
+            ..body = jsonEncode({'q': query});
+      final reply = await _http
+          .send(request)
+          .timeout(const Duration(seconds: 5));
+      await reply.stream.drain<void>();
+    } catch (_) {
+      /* Best effort only. */
+    }
+  }
+
+  @override
+  Future<DownloadedMedia> download(MediaSearchResult result) async {
+    try {
+      final reply = await _http
+          .get(result.downloadUri)
+          .timeout(const Duration(seconds: 25));
+      if (reply.statusCode == 200 &&
+          reply.bodyBytes.length <= 25 * 1024 * 1024 &&
+          reply.bodyBytes.length >= 6 &&
+          ascii.decode(reply.bodyBytes.take(3).toList(), allowInvalid: true) ==
+              'GIF') {
+        return DownloadedMedia(bytes: reply.bodyBytes, mimeType: 'image/gif');
+      }
+    } catch (_) {
+      /* Never return a request URL. */
+    }
+    throw const MediaSearchException('KLIPY download failed.');
   }
 }

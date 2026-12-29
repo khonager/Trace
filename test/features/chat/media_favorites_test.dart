@@ -8,7 +8,7 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test('persists GIF and sticker favorites separately', () async {
+  test('keeps relay favorites but never saves GIPHY media URLs', () async {
     final store = SharedPreferencesMediaFavoriteStore();
     final gif = _result(id: 'gif-one', source: 'Brave');
     final sticker = _result(id: 'sticker-one', source: 'GIPHY');
@@ -20,8 +20,7 @@ void main() {
     final stickers = await store.load(MediaSearchKind.sticker);
     expect(gifs.single.id, 'gif-one');
     expect(gifs.single.source, 'Brave');
-    expect(stickers.single.id, 'sticker-one');
-    expect(stickers.single.source, 'GIPHY');
+    expect(stickers, isEmpty);
   });
 
   test('ignores malformed stored favorites', () async {

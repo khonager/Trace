@@ -13,6 +13,11 @@ import 'package:trace/features/lock/lock_controller.dart';
 import 'package:trace/features/chat/application/reaction_shortcuts.dart';
 import 'package:trace/features/lock/lock_widgets.dart';
 import 'dart:async';
+
+import 'package:trace/core/secure_storage.dart';
+import '../application/media_board.dart';
+import '../application/matrix_packs.dart';
+import 'package:http/http.dart' as http;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -34,6 +39,8 @@ import 'package:trace/features/chat/application/media_favorites.dart';
 import 'package:trace/features/chat/application/media_search.dart';
 import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+part 'media_picker.dart';
 
 const double _overviewHeaderHeight = 132;
 const double _conversationRowHeight = 92;
@@ -149,6 +156,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   bool _desktopListCollapsed = false;
   bool _backgroundsPrecached = false;
   bool _attachmentBusy = false;
+  final _cooldowns = <String, DateTime>{};
   late final MediaSearchPort _mediaSearch;
   late final MediaFavoriteStore _mediaFavoriteStore;
   bool _suggestionsEnabled = false;
@@ -260,6 +268,12 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         final studio = StudioScope.of(context).available;
         setState(
           () => _pinnedComposerActions = actions
+              .map(
+                (a) => a == ComposerAction.stickerSearch
+                    ? ComposerAction.gifSearch
+                    : a,
+              )
+              .toSet()
               .where((a) => studio || a != ComposerAction.studio)
               .toList(),
         );
@@ -359,15 +373,11 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       case ComposerAction.studio:
         unawaited(_prioritizePicker(_showStudio));
       case ComposerAction.gifSearch:
-        unawaited(
-          _prioritizePicker(() => _showMediaSearch(MediaSearchKind.gif)),
-        );
+        unawaited(_prioritizePicker(() => _showMediaSearch()));
       case ComposerAction.localStickers:
         unawaited(_prioritizePicker(_browseLocalStickers));
       case ComposerAction.stickerSearch:
-        unawaited(
-          _prioritizePicker(() => _showMediaSearch(MediaSearchKind.sticker)),
-        );
+        unawaited(_prioritizePicker(() => _showMediaSearch()));
     }
   }
 
@@ -1307,7 +1317,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _showMediaSearch(MediaSearchKind kind) async {
+  Future<void> _showMediaSearch() async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
@@ -1322,12 +1332,16 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     bool replaceable() => current() && !changed && _canReplaceDraft(roomId);
     _composerController.addListener(trackEdits);
     try {
+      final settings = AppearanceScope.maybeOf(context);
       final pick = await showModalBottomSheet<_MediaPick>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
         builder: (context) => _MediaSearchSheet(
-          kind: kind,
+          settings: settings,
+          client: client,
+          room: roomId,
+          cooldowns: _cooldowns,
           initialText: draft.text,
           replaceable: replaceable,
           mediaSearch: _mediaSearch,
@@ -1346,7 +1360,9 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
           name: _mediaFileName(pick.result, pick.media.mimeType),
           media: pick.media,
         ),
+        pack: pick.result.pack == null ? null : pick.result,
         onSent: () {
+          pick.result.event?.call('onsent');
           if (!pick.replace || !replaceable()) return;
           _clearReplacedDraft(roomId, client);
         },
@@ -1361,6 +1377,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     MediaSearchKind kind,
     Future<({String name, DownloadedMedia media})> Function() load, {
     VoidCallback? onSent,
+    MediaSearchResult? pack,
   }) async {
     final client = widget.client;
     if (client == null || _attachmentBusy) return;
@@ -1370,13 +1387,21 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       if (!_inRoom(roomId) || client != widget.client) {
         return;
       }
-      await client.sendFile(
-        roomId: roomId,
-        name:
-            '${kind == MediaSearchKind.sticker ? 'sticker-' : ''}${picked.name}',
-        bytes: picked.media.bytes,
-        mimeType: picked.media.mimeType,
-      );
+      if (pack != null) {
+        await (client as MatrixPacks).sendPackSticker(
+          roomId,
+          pack,
+          picked.media,
+        );
+      } else {
+        await client.sendFile(
+          roomId: roomId,
+          name:
+              '${kind == MediaSearchKind.sticker ? 'sticker-' : ''}${picked.name}',
+          bytes: picked.media.bytes,
+          mimeType: picked.media.mimeType,
+        );
+      }
       if (!mounted || !_inRoom(roomId) || client != widget.client) return;
       onSent?.call();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1916,6 +1941,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _online =
         _suggestionsEnabled &&
             appearance != null &&
+            appearance.mediaProvider == 'primary' &&
             appearance.onlineGifs &&
             appearance.gifSource.configured
         ? appearance.gifSource
@@ -5042,6 +5068,7 @@ class _MessageComposerState extends State<_MessageComposer>
                     enabled: !widget.attachmentBusy,
                     onSelected: _runComposerAction,
                     itemBuilder: (context) => ComposerAction.values
+                        .where((a) => a != ComposerAction.stickerSearch)
                         .where(
                           (action) =>
                               action != ComposerAction.studio ||
@@ -5208,7 +5235,7 @@ String _composerActionLabel(ComposerAction action) => switch (action) {
   ComposerAction.voiceMessage => 'Record voice message',
   ComposerAction.attachFile => 'Attach file',
   ComposerAction.attachPhoto => 'Attach photo',
-  ComposerAction.gifSearch => 'Search GIFs',
+  ComposerAction.gifSearch => 'GIFs & stickers',
   ComposerAction.stickerSearch => 'Search stickers',
   ComposerAction.localStickers => 'Local stickers',
 };
@@ -5239,492 +5266,6 @@ typedef _MediaPick = ({
   DownloadedMedia media,
   bool replace,
 });
-
-class _MediaSearchSheet extends StatefulWidget {
-  const _MediaSearchSheet({
-    required this.kind,
-    required this.mediaSearch,
-    required this.favoriteStore,
-    required this.initialText,
-    required this.replaceable,
-  });
-
-  final String initialText;
-  final bool Function() replaceable;
-  final MediaSearchKind kind;
-  final MediaSearchPort mediaSearch;
-  final MediaFavoriteStore favoriteStore;
-
-  @override
-  State<_MediaSearchSheet> createState() => _MediaSearchSheetState();
-}
-
-class _MediaSearchSheetState extends State<_MediaSearchSheet> {
-  final TextEditingController _queryController = TextEditingController();
-  List<MediaSearchResult> _results = const [];
-  List<MediaSearchResult> _favorites = const [];
-  late Future<void> _favoritesLoad;
-  late MediaSearchKind _kind = widget.kind;
-  int _generation = 0;
-
-  void _switchKind(MediaSearchKind next) {
-    if (next == _kind) return;
-    setState(() {
-      _kind = next;
-      _generation++;
-      _results = const [];
-      _favorites = const [];
-      _error = null;
-      _searched = _searching = _showFavorites = false;
-      _favoritesLoad = _loadFavorites();
-    });
-  }
-
-  String? _error;
-  bool _searching = false;
-  bool _showFavorites = false;
-  bool _searched = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _queryController.value = TextEditingValue(
-      text: widget.initialText,
-      selection: TextSelection.collapsed(offset: widget.initialText.length),
-    );
-    _favoritesLoad = _loadFavorites();
-  }
-
-  Future<void> _loadFavorites() async {
-    final generation = _generation;
-    try {
-      final favorites = await widget.favoriteStore.load(_kind);
-      if (mounted && generation == _generation) {
-        setState(() => _favorites = favorites);
-      }
-    } catch (_) {
-      // Favorites are a convenience; search remains available if local
-      // preferences cannot be read.
-    }
-  }
-
-  @override
-  void dispose() {
-    _queryController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _search() async {
-    final generation = _generation;
-    final query = _queryController.text.trim();
-    if (query.isEmpty || _searching || !widget.mediaSearch.isConfigured) return;
-    if (widget.initialText.trim().isNotEmpty) {
-      FocusScope.of(context).unfocus();
-      final consent = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          scrollable: true,
-          title: const Text('Share this search?'),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Trace will send the text below to the configured search providers, which may include GIPHY and a web search relay. This search is outside chat encryption.',
-              ),
-              const SizedBox(height: 12),
-              Text(query, style: Theme.of(context).textTheme.titleMedium),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Keep editing'),
-            ),
-            FilledButton(
-              key: const Key('confirm-media-search'),
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Share and search'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted ||
-          consent != true ||
-          query != _queryController.text.trim()) {
-        return;
-      }
-    }
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _searching = true;
-      _searched = true;
-      _error = null;
-      _showFavorites = false;
-    });
-    try {
-      final results = await widget.mediaSearch.search(
-        query: query,
-        kind: _kind,
-        safety: MediaSearchSafety.open,
-      );
-      if (mounted &&
-          generation == _generation &&
-          query == _queryController.text.trim()) {
-        setState(() => _results = results);
-      }
-    } catch (error) {
-      if (mounted &&
-          generation == _generation &&
-          query == _queryController.text.trim()) {
-        setState(() => _error = _errorText(error));
-      }
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _searching = false);
-      }
-    }
-  }
-
-  Future<void> _preview(MediaSearchResult result) async {
-    FocusScope.of(context).unfocus();
-    final replace = widget.replaceable();
-    final download = Future.sync(() => widget.mediaSearch.download(result));
-    final media = await showDialog<DownloadedMedia>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: Text(
-          _kind == MediaSearchKind.gif ? 'Preview GIF' : 'Preview sticker',
-        ),
-        content: FutureBuilder<DownloadedMedia>(
-          future: download,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            final data = snapshot.data;
-            if (data == null) {
-              return const Text(
-                'Could not load this media. Try another result.',
-              );
-            }
-            final video = data.mimeType.startsWith('video/');
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (result.source.toUpperCase() == 'GIPHY') giphyAttribution(),
-                Text(
-                  result.source,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (video) const Text('Video · still preview'),
-                Image(
-                  image: video
-                      ? NetworkImage(result.previewUri.toString())
-                      : TransientGif(data.bytes),
-                  height: 170,
-                  fit: BoxFit.contain,
-                  semanticLabel: result.title,
-                  errorBuilder: (_, _, _) =>
-                      const Text('Preview unavailable. Try another result.'),
-                  frameBuilder: (context, child, frame, _) => Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      child,
-                      const SizedBox(height: 12),
-                      if (replace)
-                        const Text(
-                          'Your draft clears only after a successful send.',
-                          textAlign: TextAlign.center,
-                        ),
-                      FilledButton.icon(
-                        key: const Key('send-reviewed-media'),
-                        onPressed: frame == null
-                            ? null
-                            : () => Navigator.pop(context, data),
-                        icon: const Icon(Icons.send_rounded),
-                        label: Text(
-                          replace ? 'Replace draft and send' : 'Send to chat',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
-    if (mounted && media != null && ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.pop<_MediaPick>(context, (
-        kind: _kind,
-        result: result,
-        media: media,
-        replace: replace,
-      ));
-    }
-  }
-
-  Future<void> _toggleFavorite(MediaSearchResult result) async {
-    final generation = _generation;
-    await _favoritesLoad;
-    if (!mounted || generation != _generation) return;
-    final id = mediaFavoriteId(result);
-    final updated = _favorites.toList(growable: true);
-    final existingIndex = updated.indexWhere(
-      (favorite) => mediaFavoriteId(favorite) == id,
-    );
-    if (existingIndex == -1) {
-      updated.insert(0, result);
-      if (updated.length > mediaFavoriteLimitPerKind) {
-        updated.removeRange(mediaFavoriteLimitPerKind, updated.length);
-      }
-    } else {
-      updated.removeAt(existingIndex);
-    }
-    setState(() => _favorites = List.unmodifiable(updated));
-    unawaited(widget.favoriteStore.save(_kind, updated).catchError((_) {}));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final label = _kind == MediaSearchKind.gif ? 'GIFs' : 'stickers';
-    return FractionallySizedBox(
-      heightFactor: 0.82,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SegmentedButton<MediaSearchKind>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(
-                        value: MediaSearchKind.gif,
-                        label: Text('GIFs'),
-                      ),
-                      ButtonSegment(
-                        value: MediaSearchKind.sticker,
-                        label: Text('Stickers'),
-                      ),
-                    ],
-                    selected: {_kind},
-                    onSelectionChanged: (value) => _switchKind(value.single),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Close',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: TextField(
-              key: Key('media-search-${_kind.name}'),
-              controller: _queryController,
-              autocorrect: false,
-              enableSuggestions: false,
-              enableIMEPersonalizedLearning: false,
-              onChanged: (_) => setState(() {
-                _results = const [];
-                _searched = false;
-                _error = null;
-                _showFavorites = false;
-              }),
-              autofocus: true,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _search(),
-              decoration: InputDecoration(
-                hintText: 'Search the web and GIF providers',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searching
-                    ? const Padding(
-                        padding: EdgeInsets.all(13),
-                        child: SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      )
-                    : IconButton(
-                        key: const Key('media-search-submit'),
-                        tooltip: 'Search',
-                        onPressed: _search,
-                        icon: const Icon(Icons.arrow_forward),
-                      ),
-                border: const OutlineInputBorder(),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: FilterChip(
-                key: Key('media-favorites-${_kind.name}'),
-                selected: _showFavorites,
-                avatar: Icon(
-                  _showFavorites ? Icons.star : Icons.star_outline,
-                  size: 18,
-                ),
-                label: Text('Favorites (${_favorites.length})'),
-                onSelected: (selected) {
-                  setState(() {
-                    _showFavorites = selected;
-                    _error = null;
-                  });
-                },
-              ),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Expanded(child: _buildBody(label)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBody(String label) {
-    if (_showFavorites) {
-      if (_favorites.isEmpty) {
-        return _MediaSearchMessage(
-          icon: Icons.star_outline,
-          title: 'No favorite $label yet',
-          body: 'Tap the star on a result to keep it here.',
-        );
-      }
-      return _buildGrid(_favorites);
-    }
-    if (!widget.mediaSearch.isConfigured) {
-      return const _MediaSearchMessage(
-        icon: Icons.settings_outlined,
-        title: 'Media search is not configured',
-        body:
-            'Build Trace with a media-search relay URL, a GIPHY app key, or '
-            'both. Users do not need their own provider keys.',
-      );
-    }
-    if (_error case final error?) {
-      return _MediaSearchMessage(
-        icon: Icons.error_outline,
-        title: 'Search failed',
-        body: error,
-        action: TextButton(onPressed: _search, child: const Text('Try again')),
-      );
-    }
-    if (_results.isEmpty) {
-      return _MediaSearchMessage(
-        icon: _kind == MediaSearchKind.gif
-            ? Icons.gif_box_outlined
-            : Icons.emoji_emotions_outlined,
-        title: !_searched ? 'Find $label' : 'No results',
-        body: widget.initialText.isNotEmpty && !_searched
-            ? 'Edit the search here. Your chat draft stays unchanged.'
-            : !_searched
-            ? 'Results combine open-web search with curated media providers.'
-            : 'Try a different search.',
-      );
-    }
-    return _buildGrid(_results);
-  }
-
-  Widget _buildGrid(List<MediaSearchResult> results) {
-    final stickers = _kind == MediaSearchKind.sticker;
-    final favoriteIds = _favorites.map(mediaFavoriteId).toSet();
-    return GridView.builder(
-      key: const Key('media-search-results'),
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: stickers ? 148 : 220,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-      ),
-      itemCount: results.length,
-      itemBuilder: (context, index) {
-        final result = results[index];
-        final isFavorite = favoriteIds.contains(mediaFavoriteId(result));
-        return Semantics(
-          button: true,
-          label: '${result.title}, from ${result.source}',
-          child: InkWell(
-            key: Key('media-search-result-${result.id}'),
-            onTap: () => _preview(result),
-            borderRadius: BorderRadius.circular(12),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ColoredBox(
-                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                    child: Padding(
-                      padding: EdgeInsets.all(stickers ? 12 : 0),
-                      child: Image.network(
-                        result.previewUri.toString(),
-                        fit: stickers ? BoxFit.contain : BoxFit.cover,
-                        errorBuilder: (_, _, _) =>
-                            const Icon(Icons.broken_image_outlined, size: 36),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: 2,
-                    right: 2,
-                    child: IconButton.filledTonal(
-                      key: Key('media-favorite-${result.id}'),
-                      tooltip: isFavorite
-                          ? 'Remove from favorites'
-                          : 'Add to favorites',
-                      onPressed: () => unawaited(_toggleFavorite(result)),
-                      icon: Icon(isFavorite ? Icons.star : Icons.star_outline),
-                    ),
-                  ),
-                  Positioned(
-                    left: 6,
-                    bottom: 6,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        child: Text(
-                          result.source,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
 
 class _MediaSearchMessage extends StatelessWidget {
   const _MediaSearchMessage({
