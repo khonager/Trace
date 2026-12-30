@@ -181,11 +181,11 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
 pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let bytes=unsafe{CStr::from_ptr(p)}.to_bytes().to_vec();
  let output=std::thread::Builder::new().stack_size(16*1024*1024).spawn(move||std::panic::catch_unwind(||->Result<Value>{
- let request=serde_json::from_slice(&bytes)?;
+ let request:Value=serde_json::from_slice(&bytes)?;
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
  let auth=matches!(request["op"].as_str(),Some("begin"|"open"));
  RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
- let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":"timeout"}))}}else{handle(&mut slot,request)};
+ let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":"timeout"}))}}else{handle(&mut slot,request).await};
  Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
