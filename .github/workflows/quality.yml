@@ -18,3 +18,46 @@ jobs:
       - run: dart format --output=none --set-exit-if-changed .
       - run: flutter analyze
       - run: flutter test
+
+  rust-android-compile:
+    if: github.ref == 'refs/heads/ci/trace-rust-android-ab85962'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.41.9
+      - run: flutter pub get
+      - name: Build isolated Rust libraries
+        working-directory: qualification/android
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          test -d "$ANDROID_NDK_HOME" || sdkmanager 'ndk;28.2.13676358'
+          bash build.sh aarch64-linux-android x86_64-linux-android
+          python3 verify.py
+      - name: Compile candidate only without publishing
+        working-directory: qualification
+        run: |
+          TRACE_UI="$GITHUB_WORKSPACE" bash stage.sh
+          apk=../build/app/outputs/flutter-apk/app-release.apk
+          test "$(apkanalyzer manifest application-id "$apk")" = chat.trace.client
+          for arch in arm64-v8a x86_64; do
+            unzip -p "$apk" "lib/$arch/libtrace_sandbox.so" > "$RUNNER_TEMP/$arch.so"
+            readelf -Ws "$RUNNER_TEMP/$arch.so" > "$RUNNER_TEMP/$arch.exports"
+            for symbol in trace_call trace_release Java_chat_trace_client_TraceRustProbe_initialize; do
+              grep -w "$symbol" "$RUNNER_TEMP/$arch.exports"
+            done
+          done
+          sha256sum "$apk"

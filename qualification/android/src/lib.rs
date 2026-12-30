@@ -1,0 +1,243 @@
+fn persist(c:&Client,server:&str,dir:&std::path::Path,cipher:&XChaCha20Poly1305,identity:&str)->Result<()>{
+ let file=dir.join("auth.v1");
+ let data=serde_json::to_vec(&(server,c.user_id().ok_or("identity")?,saved(&c)?,identity))?;
+ let mut nonce=[0u8;24];std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+ let blob=cipher.encrypt(&XNonce::from(nonce),data.as_slice()).map_err(|_|"seal")?;
+ let tmp=dir.join(format!("auth-{:x}.tmp",u64::from_le_bytes(nonce[..8].try_into()?)));
+ let mut out=std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?;
+ out.write_all(&nonce)?;out.write_all(&blob)?;out.sync_all()?;
+ std::fs::rename(tmp,file)?;
+ std::fs::File::open(&dir)?.sync_all()?;
+ Ok(())
+ }
+
+fn install(c:&Client,server:String,dir:std::path::PathBuf,cipher:XChaCha20Poly1305,identity:String)->Result<()>{
+ c.set_session_callbacks(Box::new(|client|client.session_tokens().ok_or("no session".into())),Box::new(move|client|persist(&client,&server,&dir,&cipher,&identity).map_err(|_|"secure storage failed".into())))?;
+ Ok(())
+}
+use matrix_sdk::{authentication::{AuthSession,oauth::{OAuthSession,registration::ClientMetadata}},ruma::serde::Raw,reqwest::Url};
+const API:&str="https://matrix-client.matrix.org";
+static PENDING:Mutex<Option<(Client,String,std::time::Instant,std::path::PathBuf)>>=Mutex::new(None);
+fn callback(raw:&str,state:&str)->Result<Url>{
+ if raw.split('?').next()!=Some("trace://login") || raw.len()>8192{return Err("callback".into())}
+ let u=Url::parse(raw)?;
+ let values=|key:&str|u.query_pairs().filter(|(k,_)|k==key).map(|(_,v)|v.into_owned()).collect::<Vec<_>>();
+ let code=values("code");let iss=values("iss");
+ if u.fragment().is_some()||state.is_empty()||values("state")!=[state]||code.len()!=1||code[0].is_empty()||!values("error").is_empty()||(!iss.is_empty()&&iss!=["https://account.matrix.org/"]){return Err("callback".into())}
+ Ok(u)
+}
+fn saved(c:&Client)->Result<Value>{
+ if let Some(o)=c.oauth().full_session(){Ok(json!({"oauth":o}))}else{Ok(serde_json::to_value(c.matrix_auth().session().ok_or("auth")?)?)}
+}
+use chacha20poly1305::{XChaCha20Poly1305,XNonce,aead::{Aead,KeyInit}};
+use std::{io::{Read,Write},os::unix::fs::OpenOptionsExt};
+use matrix_sdk::{authentication::matrix::MatrixSession,Client,Room,config::SyncSettings,encryption::{EncryptionSettings,VerificationState},media::{MediaFormat,MediaRequestParameters},ruma::{RoomId,EventId,events::room::{message::RoomMessageEventContent,MediaSource}}};
+use serde_json::{Value,json};
+use std::{ffi::{c_char,CStr,CString},sync::{Mutex,OnceLock},time::Duration};
+type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
+struct Session { client:Client,room:Option<Room> }
+static SESSION:Mutex<Option<Session>>=Mutex::new(None);
+static RT:OnceLock<tokio::runtime::Runtime>=OnceLock::new();
+async fn sync(c:&Client)->Result<()>{
+ for _ in 0..2{ c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await?; }
+ Ok(())
+}
+async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
+ let op=req["op"].as_str().ok_or("operation")?;
+ if op=="cancel"{PENDING.lock().unwrap().take();return Ok(json!(true))}
+ if op=="close"{PENDING.lock().unwrap().take();slot.take();return Ok(json!(true))}
+ if matches!(op,"open"|"resume"|"begin"|"finish") && slot.is_none(){
+ let root=std::path::PathBuf::from(req["root"].as_str().ok_or("storage")?);
+ if !root.is_absolute(){return Err("storage".into())}
+ let dir=root.join("trace-rust-v3");
+ let file=dir.join("auth.v1");
+ let key:[u8;32]=serde_json::from_value(req["vault"].clone())?;
+ let cipher=XChaCha20Poly1305::new((&key).into());
+ let db=req["db"].as_str().filter(|v|v.len()>=40).ok_or("locked")?;
+ let (server,restore)=if op=="resume"{
+ for path in ["matrix-sdk-state.sqlite3","matrix-sdk-crypto.sqlite3","auth.v1"]{
+ let meta=dir.join(path).symlink_metadata()?;
+ if !meta.is_file() || meta.len()<40{return Err("missing".into())}
+ }
+ let bytes=std::fs::read(&file)?;
+ let nonce:[u8;24]=bytes[..24].try_into()?;
+ let data=cipher.decrypt(&XNonce::from(nonce),&bytes[24..]).map_err(|_|"locked")?;
+ let (origin,account,raw,identity):(String,String,Value,String)=serde_json::from_slice(&data)?;
+ let sess=if let Some(o)=raw.get("oauth"){
+ if origin!=API{return Err("origin".into())}
+ AuthSession::OAuth(Box::new(serde_json::from_value::<OAuthSession>(o.clone())?))
+ }else{AuthSession::Matrix(serde_json::from_value::<MatrixSession>(raw)?)};
+ if sess.meta().user_id.as_str()!=account{return Err("identity".into())}
+ (origin,Some((sess,identity)))
+ }else{
+ if dir.join("auth.v1").exists(){return Err("exists".into())}
+ std::fs::create_dir_all(&dir)?;
+ (req["server"].as_str().ok_or("server")?.to_owned(),None)
+ };
+ let url=matrix_sdk::reqwest::Url::parse(&server)?;
+ if url.scheme()!="https" && !(cfg!(all(debug_assertions,target_os="linux")) && url.scheme()=="http" && url.host_str()==Some("127.0.0.1")){return Err("https".into())}
+ if url.path()!="/"||url.query().is_some()||url.fragment().is_some()||!url.username().is_empty()||url.password().is_some(){return Err("origin".into())}
+ let c=if op=="finish"{
+ let (client,state,start,path)=PENDING.lock().unwrap().take().ok_or("expired")?;
+ if server!=API||path!=dir||start.elapsed().as_secs()>300{return Err("expired".into())}
+ let u=callback(req["callback"].as_str().ok_or("callback")?,&state)?;
+ client.oauth().finish_login(u.into()).await?;
+ client
+ }else{
+ PENDING.lock().unwrap().take();
+ let c=Client::builder().handle_refresh_tokens().homeserver_url(&server).sqlite_store(&dir,Some(db))
+ .with_encryption_settings(EncryptionSettings{auto_enable_cross_signing:false,auto_enable_backups:false,..Default::default()}).build().await?;
+ if let Some((session,identity))=restore{
+ c.restore_session(session).await?;
+ if c.encryption().ed25519_key().await.as_ref()!=Some(&identity){return Err("identity".into())}
+ }else{
+ if op=="begin"{
+ if server!=API{return Err("origin".into())}
+ let issuer=c.oauth().server_metadata().await?;if issuer.registration_endpoint.as_ref().map(|url|url.origin().ascii_serialization()).as_deref()!=Some("https://account.matrix.org")||issuer.issuer.as_str()!="https://account.matrix.org/"||issuer.authorization_endpoint.origin().ascii_serialization()!="https://account.matrix.org"||issuer.token_endpoint.origin().ascii_serialization()!="https://account.matrix.org"{return Err("issuer".into())}
+ let meta:Raw<ClientMetadata>=serde_json::from_value(json!({"application_type":"native","client_name":"Trace","client_uri":"https://github.com/khonager/Trace","redirect_uris":["trace://login"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}))?;
+ let a=c.oauth().login(Url::parse("trace://login")?,None,Some(meta.into()),None).build().await?;
+ if a.url.origin().ascii_serialization()!="https://account.matrix.org"||!a.url.query_pairs().any(|(k,v)|k=="code_challenge_method"&&v=="S256"){return Err("issuer".into())}
+ let url=a.url.to_string();
+ *PENDING.lock().unwrap()=Some((c,a.state.secret().to_owned(),std::time::Instant::now(),dir));
+ return Ok(json!(url))
+ }
+ c.matrix_auth().login_username(req["user"].as_str().ok_or("user")?,req["password"].as_str().ok_or("password")?).send().await?;
+ }
+ c};
+ let identity=c.encryption().ed25519_key().await.ok_or("identity")?;
+ if server==API{install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
+ let owner=c.whoami().await?;
+ if Some(owner.user_id.as_ref())!=c.user_id()||owner.device_id.as_deref()!=c.device_id(){return Err("mismatch".into())}
+ c.encryption().wait_for_e2ee_initialization_tasks().await;
+ sync(&c).await?;
+ if op=="open"||op=="finish"{
+ persist(&c,&server,&dir,&cipher,&identity)?;
+ }
+ let id=c.user_id().ok_or("identity")?.to_string();
+ *slot=Some(Session{client:c,room:None});
+ return Ok(json!(id))
+ }
+ let Session{client:c,room}=slot.as_mut().ok_or("closed")?;
+ if op=="rooms"{
+ sync(c).await?;
+ let mut list=vec![];
+ for r in c.joined_rooms(){
+ if r.latest_encryption_state().await?.is_encrypted(){
+ list.push(json!({"id":r.room_id(),"name":r.display_name().await?.to_string()}));
+ }}
+ return Ok(json!(list))
+ }
+ if op=="select"{
+ let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
+ let r=c.joined_rooms().into_iter().find(|r|r.room_id()==id).ok_or("membership")?;
+ if !r.latest_encryption_state().await?.is_encrypted(){return Err("encryption".into())}
+ *room=Some(r);return Ok(json!(true))
+ }
+ let r=room.as_ref().ok_or("room")?;
+ if r.room_id().as_str()!=req["room"].as_str().ok_or("room")? || r.state()!=matrix_sdk::RoomState::Joined{return Err("membership".into())}
+ if op=="verify"{c.encryption().recovery().recover(req["secret"].as_str().ok_or("secret")?).await?;}
+ if op=="restore"{
+ c.encryption().recovery().recover(req["secret"].as_str().ok_or("secret")?).await?;
+ c.encryption().backups().download_room_keys_for_room(r.room_id()).await?;
+ }
+ if op=="timeline"{tokio::time::timeout(Duration::from_secs(5),sync(c)).await??;}else{sync(c).await?;}
+ if r.state()!=matrix_sdk::RoomState::Joined || !matches!(c.encryption().verification_state().get(),VerificationState::Verified)||!c.encryption().backups().are_enabled().await || !r.latest_encryption_state().await?.is_encrypted(){return Err("locked".into())}
+ match op{
+ "restore"|"verify"=>Ok(json!(true)),
+ "send"=>{
+ let body=req["body"].as_str().ok_or("text")?;
+ if body.is_empty()||body.len()>512{return Err("length".into())}
+ let sent=r.send(RoomMessageEventContent::text_plain(body)).await?;
+ Ok(json!(sent.response.event_id))
+ },
+ "timeline"=>{
+ let mut rows=vec![];
+ for e in r.messages(matrix_sdk::room::MessagesOptions::backward()).await?.chunk{
+ let v:Value=serde_json::from_str(e.raw().json().get())?;
+ if v["type"]=="m.room.encrypted"{rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"type":"locked","body":"Encrypted message unavailable"}));continue}
+ if v["type"]!="m.room.message" || !v["content"]["body"].is_string(){continue}
+ let content=&v["content"];
+ rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"body":content["body"],"type":content["msgtype"],"mime":content["info"]["mimetype"]}));
+ }
+ rows.reverse();Ok(json!(rows))
+ },
+ "media"=>{
+ let id=EventId::parse(req["id"].as_str().ok_or("id")?)?;
+ let e=r.event(&id,None).await?;
+ let v:Value=serde_json::from_str(e.raw().json().get())?;
+ if v["type"]!="m.room.message" || v["event_id"]!=id.as_str() || !matches!(v["content"]["msgtype"].as_str(),Some("m.image"|"m.audio")){return Err("type".into())}
+ let q=MediaRequestParameters{source:MediaSource::Encrypted(Box::new(serde_json::from_value(v["content"]["file"].clone())?)),format:MediaFormat::File};
+ let bytes=c.media().get_media_content(&q,false).await?;
+ if bytes.len()>65536{return Err("fixture only".into())}
+ Ok(json!(bytes))
+ },
+ _=>Err("operation".into())
+ }
+}
+/// Safety: caller owns a NUL-terminated UTF8 request until return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
+ let bytes=unsafe{CStr::from_ptr(p)}.to_bytes().to_vec();
+ let output=std::thread::Builder::new().stack_size(16*1024*1024).spawn(move||std::panic::catch_unwind(||->Result<Value>{
+ let request=serde_json::from_slice(&bytes)?;
+ let mut slot=SESSION.lock().map_err(|_|"lock")?;
+ RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(handle(&mut slot,request))
+ }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
+ CString::new(output.to_string()).unwrap().into_raw()
+}
+/// Safety: release each response exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trace_release(p:*mut c_char){drop(unsafe{CString::from_raw(p)})}
+
+#[cfg(target_os="android")]
+mod verifier {
+ use jni::{jni_mangle,EnvUnowned,objects::{JClass,JObject},errors::ThrowRuntimeExAndDefault};
+ #[jni_mangle("chat.trace.client.TraceRustProbe")]
+ pub fn initialize<'caller>(mut unowned_env: EnvUnowned<'caller>,_class:JClass<'caller>,context:JObject<'caller>){
+ unowned_env.with_env(|env| rustls_platform_verifier::android::init_with_env(env,context)).resolve::<ThrowRuntimeExAndDefault>();
+ }
+}
+
+#[test]fn callback_checks(){
+ assert!(callback("trace://login?code=c&state=s","s").is_ok());
+ for v in ["https://login?code=c&state=s","trace://other?code=c&state=s","trace://login?code=c&state=x","trace://login?code=c&state=s&state=s","trace://login?code=c&state=s&iss=bad","trace://login?code=c&state=s#error","trace://login?code=c&code=y&state=s"]{assert!(callback(v,"s").is_err())}
+}
+#[test]
+fn sdk_pkce(){
+ let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+ let origin=format!("http://{}",listener.local_addr().unwrap());
+ let base=origin.clone();
+ std::thread::spawn(move||for stream in listener.incoming(){
+ let mut s=stream.unwrap();let mut b=[0;8192];let n=s.read(&mut b).unwrap_or_default();
+ let request=String::from_utf8_lossy(&b[..n]);
+ let data=if request.starts_with("POST /token "){
+ if request.contains("grant_type=refresh_token")&&request.contains("refresh_token=renew1"){json!({"access_token":"access2","refresh_token":"renew2","token_type":"Bearer","expires_in":3600})}
+ else if request.contains("code_verifier="){json!({"access_token":"access1","refresh_token":"renew1","token_type":"Bearer","expires_in":3600})}else{json!({})}
+ }else if request.contains("/whoami"){json!({"user_id":"@demo:localhost","device_id":"SYNTH"})}
+ else if request.contains("versions"){json!({"versions":["v1.15"]})}else if !request.contains("auth_metadata"){json!({})}else{json!({"issuer":"https://example.org/","authorization_endpoint":"https://example.org/auth","token_endpoint":format!("{base}/token"),"revocation_endpoint":"https://example.org/revoke","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"]})}.to_string();
+ let _=write!(s,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data);
+ });
+ tokio::runtime::Runtime::new().unwrap().block_on(async{
+ let c=Client::builder().handle_refresh_tokens().homeserver_url(&origin).build().await.unwrap();
+ let oauth=c.oauth();oauth.restore_registered_client(serde_json::from_value(json!("synthetic")).unwrap());
+ let a=oauth.login(Url::parse("trace://login").unwrap(),Some("SYNTH".into()),None,None).build().await.unwrap();
+ for (key,value) in [("code_challenge_method","S256"),("redirect_uri","trace://login"),("state",a.state.secret().as_str())]{assert!(a.url.query_pairs().any(|(k,v)|k==key&&v==value));}
+ assert!(a.url.query_pairs().any(|(k,v)|k=="code_challenge"&&v.len()==43));
+ assert!(oauth.finish_login(Url::parse("trace://login?state=wrong&code=fake").unwrap().into()).await.is_err());
+ let redirect=Url::parse_with_params("trace://login",[("code","mock"),("state",a.state.secret().as_str())]).unwrap();
+ oauth.finish_login(redirect.clone().into()).await.unwrap();
+ assert!(oauth.finish_login(redirect.into()).await.is_err());
+ let dir=std::env::temp_dir().join(format!("trace-exchange-{}",std::process::id()));
+ std::fs::create_dir(&dir).unwrap();
+ let cipher=XChaCha20Poly1305::new((&[3u8;32]).into());
+ install(&c,origin.clone(),dir.clone(),cipher.clone(),"synthetic".into()).unwrap();
+ c.refresh_access_token().await.unwrap();
+ let blob=std::fs::read(dir.join("auth.v1")).unwrap();
+ let plain=cipher.decrypt(XNonce::from_slice(&blob[..24]),&blob[24..]).unwrap();
+ let v:Value=serde_json::from_slice(&plain).unwrap();
+ let restored:OAuthSession=serde_json::from_value(v[2]["oauth"].clone()).unwrap();
+ let next=Client::builder().homeserver_url(&origin.clone()).build().await.unwrap();
+ next.restore_session(AuthSession::OAuth(Box::new(restored))).await.unwrap();
+ assert!(next.access_token().as_deref()==Some("access2")&&next.session_tokens().unwrap().refresh_token.as_deref()==Some("renew2"));
+ });
+}
