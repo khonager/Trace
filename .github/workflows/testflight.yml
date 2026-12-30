@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.repository == 'khonager/Trace' && github.event.before == '24387663a07218039660721030bee620e0c6348f' && github.run_attempt == 1
+    if: github.repository == 'khonager/Trace' && github.event.before == '300bd5d05f95a1ce36a276e46fd4cec6893aeab0' && github.run_attempt == 1
     runs-on: ubuntu-latest
     outputs:
       number: ${{ steps.apple.outputs.number }}
