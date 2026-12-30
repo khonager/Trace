@@ -57,8 +57,9 @@ final class MatrixDartClientAdapter
   @override
   DraftConnection prepareLiveDraft(String room, String peer) {
     _draftLink?.close();
-    if (_connectionPhase != MatrixConnectionPhase.ready)
+    if (_connectionPhase != MatrixConnectionPhase.ready) {
       throw StateError('Sync unavailable');
+    }
     return _draftLink = MatrixDraftLink.prepare(_client, room, peer);
   }
 
