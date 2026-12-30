@@ -197,7 +197,10 @@ void main() {
       await tester.enterText(draft, 'Test');
       await _chooseComposerAction(tester, 'GIFs & stickers');
       expect(find.textContaining('to GIPHY outside'), findsOneWidget);
-      await tester.enterText(find.byKey(const Key('media-search-gif')), 'Random');
+      await tester.enterText(
+        find.byKey(const Key('media-search-gif')),
+        'Random',
+      );
       expect(requests, isEmpty);
       await tester.tap(find.byKey(const Key('media-search-submit')));
       await tester.pump(const Duration(milliseconds: 250));
