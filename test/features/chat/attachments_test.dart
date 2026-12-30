@@ -188,9 +188,13 @@ void main() {
       expect(media.searches, 2);
       expect(find.byKey(const Key('results-gif')), findsOneWidget);
       expect(find.byKey(const Key('results-sticker')), findsOneWidget);
+      await tester.enterText(field, '');
+      await tester.pump();
+      expect(find.byKey(const Key('results-gif')), findsNothing);
+      await tester.enterText(field, 'Wie schön');
       for (final provider in ['KLIPY', 'Matrix packs']) {
         await tester.tap(find.byKey(const Key('media-provider')));
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 260));
         await tester.tap(find.text(provider).last);
         await tester.pumpAndSettle();
         expect(tester.widget<TextField>(field).controller!.text, 'Wie schön');
@@ -276,6 +280,9 @@ void main() {
                 : 'media-search-result-wave',
           ),
         );
+        await tester.longPress(tile);
+        await tester.pump();
+        expect(client.sendCount, 0);
         final tap = tester.widget<InkWell>(tile).onTap!;
         tap();
         tap();

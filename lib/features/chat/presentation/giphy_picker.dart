@@ -148,11 +148,18 @@ class _StudioState extends State<_Studio> {
   http.Client? _client;
   bool _sending = false;
   GiphyContentRequest? _stickers;
+  Timer? _hold;
+  bool _held = false;
   Timer? _pause;
   String? _submitted;
   void _edit(String value) {
     _pause?.cancel();
-    if (_sending || !widget.active()) return;
+    if (_sending) {
+      _client?.close();
+      _client = null;
+      _sending = false;
+    }
+    if (!widget.active()) return;
     if (_mode == StudioMode.text) {
       if (_request != null) setState(() => _request = null);
       return;
@@ -195,6 +202,7 @@ class _StudioState extends State<_Studio> {
   @override
   void dispose() {
     _pause?.cancel();
+    _hold?.cancel();
     _client?.close();
     _query.dispose();
     super.dispose();
@@ -218,8 +226,9 @@ class _StudioState extends State<_Studio> {
       } else {
         _stickers = null;
         _request = _initialRequest(mode);
-        if (mode == StudioMode.all && _query.text.trim().isEmpty)
-          _commitAll("");
+        if (mode == StudioMode.all && _query.text.trim().isEmpty) {
+          _commitAll('');
+        }
       }
     });
     if (editing) _edit(_query.text);
@@ -341,7 +350,7 @@ class _StudioState extends State<_Studio> {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    if (_pause?.isActive == true) return;
+    if (_held || _pause?.isActive == true) return;
     _sending = true;
     final client = _client = widget.studio.client();
     final bytes = _load(client, media.url).timeout(
@@ -352,6 +361,7 @@ class _StudioState extends State<_Studio> {
       },
     );
     final result = await bytes;
+    if (!identical(client, _client)) return;
     _client = null;
     if (!mounted ||
         !widget.active() ||
@@ -373,8 +383,22 @@ class _StudioState extends State<_Studio> {
     ));
   }
 
-  Widget _grid(GiphyContentRequest request) =>
-      widget.studio.grid(context, request, (media) => _select(request, media));
+  Widget _grid(GiphyContentRequest request) => Listener(
+    onPointerDown: (_) {
+      _hold?.cancel();
+      _held = false;
+      _hold = Timer(const Duration(milliseconds: 500), () {
+        _held = true;
+      });
+    },
+    onPointerCancel: (_) => _hold?.cancel(),
+    onPointerUp: (_) => _hold?.cancel(),
+    child: widget.studio.grid(
+      context,
+      request,
+      (media) => _select(request, media),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {

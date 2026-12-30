@@ -187,8 +187,9 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
   Future<void> _send(GifChoice choice) async {
     if (_sending ||
         !_results.contains(choice) ||
-        ModalRoute.of(context)?.isCurrent != true)
+        ModalRoute.of(context)?.isCurrent != true) {
       return;
+    }
     _sending = true;
     _cancelSearch();
     _last = _displayed;
@@ -201,8 +202,9 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
           generation != _generation ||
           widget.controller.text != draft ||
           !_results.contains(choice) ||
-          ModalRoute.of(context)?.isCurrent != true)
+          ModalRoute.of(context)?.isCurrent != true) {
         return;
+      }
       if (selected == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -252,6 +254,13 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
                 child: InkWell(
                   key: Key('online-gif-$i'),
                   onTap: () => _send(item),
+                  onLongPress: () => ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Favorites are available for local stickers.',
+                      ),
+                    ),
+                  ),
                   child: Image(
                     image: TransientGif(item.still),
                     width: 78,

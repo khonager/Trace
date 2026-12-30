@@ -43,10 +43,11 @@ class _LocalStickersState extends State<_LocalStickers> {
   }
 
   void _notice() {
-    if (mounted)
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Local favorites unavailable.')),
       );
+    }
   }
 
   Future<void> _toggle(MediaIdea idea) async {
@@ -56,14 +57,16 @@ class _LocalStickersState extends State<_LocalStickers> {
     if (!next.remove(idea.name)) next.add(idea.name);
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (!await prefs.setStringList(keyName, next.toList()))
+      if (!await prefs.setStringList(keyName, next.toList())) {
         throw StateError('storage');
-      if (mounted)
+      }
+      if (mounted) {
         setState(() {
           saved
             ..clear()
             ..addAll(next);
         });
+      }
     } catch (_) {
       _notice();
     } finally {
@@ -114,8 +117,10 @@ class _LocalStickersState extends State<_LocalStickers> {
                     return InkWell(
                       key: Key('local-sticker-${idea.name}'),
                       onTap: () {
-                        if (picked || ModalRoute.of(context)?.isCurrent != true)
+                        if (picked ||
+                            ModalRoute.of(context)?.isCurrent != true) {
                           return;
+                        }
                         picked = true;
                         Navigator.pop(context, idea);
                       },

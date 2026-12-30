@@ -5,6 +5,7 @@ import 'package:trace/features/chat/presentation/giphy_picker.dart';
 
 class _Studio extends GiphyStudio {
   int requests = 0;
+  final content = <GiphyContentRequest>{};
 
   @override
   bool get available => true;
@@ -19,6 +20,7 @@ class _Studio extends GiphyStudio {
     ValueChanged<StudioMedia> onPick,
   ) {
     requests++;
+    content.add(request);
     return const Text('Results');
   }
 }
@@ -74,8 +76,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Results'), findsOneWidget);
     expect(studio.requests, greaterThan(0));
+    final query = find.byKey(const Key('studio-query'));
+    for (final edit in ['cat', 'cats', 'cat']) {
+      await tester.enterText(query, edit);
+      await tester.pump(const Duration(milliseconds: 90));
+    }
+    expect(studio.content.last.searchQuery, 'edited search');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(studio.content.last.searchQuery, 'cat');
+    await tester.enterText(query, '');
+    await tester.pump();
+    expect(studio.content.last.requestType, GiphyContentRequestType.trending);
+    await tester.enterText(query, 'edited search');
+    final count = studio.content.length;
     await tester.tap(find.byTooltip('Other media sources'));
     await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(studio.content.length, count);
     expect(otherSources, isTrue);
     expect(find.text('GIF'), findsOneWidget);
   });

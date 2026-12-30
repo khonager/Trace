@@ -300,15 +300,16 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
 
   bool get _direct => _source == 'primary' && _giphy;
   bool _sending = false;
+  int _revision = 0;
   Future<void> _sendDirect(
     MediaSearchResult result,
     MediaSearchKind kind,
   ) async {
-    if (_sending || ModalRoute.of(context)?.isCurrent != true) {
+    if (!mounted || _sending || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     final board = _board;
-    final query = _query.text;
+    final revision = _revision;
     final replace = widget.replaceable();
     _sending = true;
     result.event?.call('onclick');
@@ -316,7 +317,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       final media = await _download(result);
       if (!mounted ||
           board != _board ||
-          query != _query.text ||
+          revision != _revision ||
           ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
@@ -500,23 +501,23 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _search(),
                 onChanged: (text) {
+                  _revision++;
                   _board.edit(text);
                   setState(() => _favorites = false);
                   if (!_matrix &&
                       _source == 'primary' &&
                       _board.provider.isConfigured &&
-                      widget.openStudio == null &&
-                      !_sending) {
+                      widget.openStudio == null) {
                     _board.commit(
                       text,
-                      _kinds.toList(),
+                      _kinds,
                       delay: const Duration(milliseconds: 480),
                     );
                   }
                 },
                 decoration: InputDecoration(
                   hintText: _matrix ? 'Find a sticker' : 'Search $_provider',
-                  prefixIcon: const Icon(Icons.search),
+                  prefixIcon: const Icon(Icons.gif_box_outlined),
                   suffixIcon: IconButton(
                     key: const Key('media-search-submit'),
                     tooltip: 'Search',
@@ -770,7 +771,8 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         onTap: () => _source == 'klipy'
             ? _preview(result, kind)
             : _sendDirect(result, kind),
-        onLongPress: _canSave ? () => unawaited(_favorite(kind, result)) : null,
+        onLongPress: () =>
+            _notice('Favorites are available for local stickers.'),
         borderRadius: BorderRadius.circular(12),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),
