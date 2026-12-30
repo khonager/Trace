@@ -1,20 +1,28 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:trace/core/matrix/matrix_client_port.dart';
+import 'package:trace/features/chat/presentation/chats_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trace/features/chat/application/live_draft.dart';
 
 /// Isolated synthetic test bench. Cannot access the Matrix client, device
 /// storage or network. A frame delivered here is not a network receipt.
-class _Wire implements DraftLink {
+class _Wire implements DraftConnection {
   _Wire(this.me, this.peer);
   @override
   final String me, peer;
   @override
-  final String session = 'fixture-1', room = '!fixture:example.org';
+  final String session = 'fixture-1', room = 'room-1';
   @override
   bool authorized = true;
-  final input = StreamController<String>.broadcast();
+  final input = StreamController<String>();
+  bool? host;
+  @override
+  Future<void> open({required bool host}) async {
+    this.host = host;
+  }
+
   @override
   Stream<String> get frames => input.stream;
   late _Wire other;
@@ -162,4 +170,163 @@ void main() {
     sender.dispose();
     receiver.dispose();
   });
+
+  testWidgets(
+    'two chat menus, bilateral consent, live preview, confirmation and background revoke',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final left = _Wire('@a:example.org', '@b:example.org');
+      final right = _Wire(left.peer, left.me);
+      left.other = right;
+      right.other = left;
+      final first = _TestClient(left), second = _TestClient(right);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                for (final c in [first, second])
+                  Expanded(child: ChatsPage(client: c)),
+              ],
+            ),
+          ),
+        ),
+      );
+      Finder item(int i, String key) => find.descendant(
+        of: find.byType(ChatsPage).at(i),
+        matching: find.byKey(Key(key)),
+      );
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> menu(int i) async {
+        await tap(item(i, 'room-actions-room-1'));
+        await tap(find.text('Live typing'));
+      }
+
+      await tap(item(0, 'conversation-row-0'));
+      await tap(item(1, 'conversation-row-0'));
+      final field = item(0, 'message-composer-room-1');
+      await tester.enterText(field, 'private before grant');
+      await menu(0);
+      expect(left.sent, isEmpty);
+      expect(find.text('Wait'), findsNothing);
+      await tester.enterText(field, '');
+      await menu(0);
+      await tap(find.text('Cancel'));
+      expect(left.host, isNull);
+      await menu(0);
+      await tap(find.text('Wait'));
+      expect(left.host, isFalse);
+      expect(left.sent.where((v) => v.contains('private')), isEmpty);
+      expect(right.sent, isEmpty);
+      await menu(1);
+      await tap(find.text('Connect'));
+      expect(right.host, isTrue);
+      expect(find.text('Live typing · sharing edits'), findsNWidgets(2));
+      await tester.enterText(field, 'H');
+      await tester.enterText(field, 'Hallo');
+      await tester.pump(pause);
+      await tester.pump();
+      expect(find.text('Unsent · Hallo'), findsOneWidget);
+      expect(first.sent, isEmpty);
+      await tap(item(0, 'send-message-room-1'));
+      expect(first.sent.single.$1, 'Hallo');
+      expect(find.text('Unsent · Hallo'), findsNothing);
+      await tester.enterText(item(1, 'message-composer-room-1'), 'Hi there');
+      await tester.pump(pause);
+      await tester.pump();
+      expect(find.text('Unsent · Hi there'), findsOneWidget);
+      await tester.enterText(field, 'pending');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(pause);
+      expect(find.text('Unsent · Hi there'), findsNothing);
+      expect(left.sent.where((v) => v.contains('pending')), isEmpty);
+      expect(left.authorized || right.authorized, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+class _TestClient implements MatrixClientPort, DraftClient {
+  _TestClient(this.wire);
+  final _Wire wire;
+  @override
+  DraftConnection prepareLiveDraft(String room, String peer) {
+    expect(room, wire.room);
+    expect(peer, wire.peer);
+    return wire;
+  }
+
+  final List<(String, String?)> sent = [];
+
+  @override
+  MatrixClientSnapshot get current => MatrixClientSnapshot(
+    phase: MatrixConnectionPhase.ready,
+    rooms: [
+      MatrixRoom(
+        id: 'room-1',
+        name: 'Alice',
+        preview: 'This is a reply',
+        timestamp: DateTime.utc(2026, 8, 31),
+        membership: MatrixRoomMembership.joined,
+        unreadCount: 0,
+        encrypted: true,
+        isDirect: true,
+        directUserId: wire.peer,
+      ),
+    ],
+  );
+
+  @override
+  Stream<MatrixClientSnapshot> get snapshots => const Stream.empty();
+
+  @override
+  Stream<MatrixVerificationPort> get verificationRequests =>
+      const Stream.empty();
+
+  @override
+  Future<MatrixTimelinePort> openTimeline(String roomId) async =>
+      _TestTimeline();
+
+  @override
+  Future<void> markRead(String roomId) async {}
+
+  @override
+  Future<void> setTyping(String roomId, bool typing) async {}
+
+  @override
+  Future<void> sendText({
+    required String roomId,
+    required String body,
+    String? replyToEventId,
+  }) async {
+    sent.add((body, replyToEventId));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _TestTimeline implements MatrixTimelinePort {
+  @override
+  List<MatrixMessage> get current => const [];
+
+  @override
+  Stream<List<MatrixMessage>> get updates => const Stream.empty();
+
+  @override
+  bool get canLoadOlder => false;
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -34,10 +34,11 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
     }
     final generation = ++_generation;
     void explain(String text) {
-      if (context.mounted && current(id))
+      if (context.mounted && current(id)) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(text)));
+      }
     }
 
     if (composer.text.isNotEmpty) {
@@ -73,8 +74,9 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
         generation != _generation ||
         !context.mounted ||
         !current(id) ||
-        composer.text.isNotEmpty)
+        composer.text.isNotEmpty) {
       return;
+    }
     try {
       final link = client.prepareLiveDraft(id, peer);
       _link = link;
@@ -91,8 +93,9 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
       draft.watch(true);
       if (generation != _generation) return;
       _watchdog = Timer.periodic(const Duration(seconds: 1), (timer) {
-        if (!current(id) || !draft.ready || (!connected && timer.tick >= 8))
+        if (!current(id) || !draft.ready || (!connected && timer.tick >= 8)) {
           stop();
+        }
       });
     } catch (_) {
       if (generation != _generation) return;
@@ -134,6 +137,7 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
     _wasConnected = false;
     draft?.removeListener(_change);
     draft?.clear();
+    draft?.watch(false);
     draft?.stop();
     if (draft != null) scheduleMicrotask(draft.dispose);
     if (draft == null) link?.close();

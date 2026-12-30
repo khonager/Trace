@@ -253,13 +253,15 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
 
   VoidCallback? get _liveAction {
     final client = widget.client;
-    if (client is! DraftClient || _conversations.isEmpty || !widget.active)
+    if (client is! DraftClient || _conversations.isEmpty || !widget.active) {
       return null;
+    }
     final id = _conversations[_activeConversation].id;
     final room = _allRooms.where((r) => r.id == id).firstOrNull;
     final peer = room?.directUserId;
-    if (room == null || !room.encrypted || !room.isDirect || peer == null)
+    if (room == null || !room.encrypted || !room.isDirect || peer == null) {
       return null;
+    }
     return () {
       if (!_inRoom(id) || client != widget.client) return;
       unawaited(_live.choose(context, client as DraftClient, id, peer));
@@ -442,8 +444,9 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     if (_live.room case final id?) {
       if (_locks?.locked(id) == true ||
           _locks?.locked(LockController.app) == true ||
-          _locks?.hidden(id) == true)
+          _locks?.hidden(id) == true) {
         _live.stop();
+      }
     }
     if (widget.client != null) {
       _applyRooms(_allRooms);
