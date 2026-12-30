@@ -2,7 +2,10 @@
 
 Development feature. Off by default, with no saved grant. Each participant
 opens the same joined encrypted one-to-one conversation with an empty composer.
-In the three-dot menu, choose **Live typing**. One person selects **Wait**,
+In the three-dot menu, choose **Live typing**. Select the correct contact
+device if prompted. If unverified, one person taps **Verify device** and both
+compare every emoji or number in person or over a trusted call. Never send
+the codes in chat. Return to **Live typing** after verification. One person selects **Wait**,
 then the other selects **Connect** within 45 seconds. Wait for **Live typing ·
 sharing edits** on both devices before typing. Edits can be seen and copied
 even if you delete them later. **Stop** ends both sharing and receiving.
@@ -17,9 +20,9 @@ The local composer keeps its normal draft handling.
 
 ## Security boundary
 
-Both sides require a current device list with exactly one eligible verified
+Both sides require a current device list with one selected eligible verified
 device for the other contact, an exact two-member joined DM and a homeserver
-TURN service. Multiple eligible devices, unknown sessions, unverified contacts,
+TURN service. Unknown sessions, unverified contacts,
 blocks and missing relays fail closed. There is no public fallback.
 The SDK may queue failed Olm messages. Only short-lived data-channel setup
 descriptions go over verified Olm to-device signalling. They expire after

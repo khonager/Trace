@@ -271,6 +271,12 @@ class _VerificationCardState extends State<_VerificationCard> {
   Widget _phaseContent(MatrixVerificationSnapshot snapshot) {
     switch (snapshot.phase) {
       case MatrixVerificationPhase.requested:
+        if (snapshot.userId !=
+            widget.controller.client.current.account?.userId) {
+          return const Text(
+            'Only accept if you arranged this with the contact shown above. Compare every emoji or number in person or over a trusted call. Never send the codes in chat.',
+          );
+        }
         return const Text(
           'Another Matrix device wants to verify this session. Only accept if you started this request on a device you trust.',
         );

@@ -45,13 +45,71 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
       explain('Start live typing with an empty message.');
       return;
     }
+    DraftTarget? target;
+    String deviceNote = '';
+    if (client is DraftContacts) {
+      final directory = client as DraftContacts;
+      final devices = directory.targets(id, peer);
+      if (devices.isEmpty) {
+        explain(
+          'Check your device verification, connection and room membership. No eligible contact device yet.',
+        );
+        return;
+      }
+      target = devices.length == 1 && devices.single.verified
+          ? devices.single
+          : await showDialog<DraftTarget>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: const Text('Choose a contact device'),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Text(
+                      '$peer\nYour device: ${directory.localDevice}\n\nVerify together in person or on a trusted call. Compare every emoji or number. Verification does not enable sharing.',
+                    ),
+                  ),
+                  for (final device in devices)
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, device),
+                      child: Text(
+                        '${device.verified ? "Use" : "Verify"} device ${device.device}',
+                      ),
+                    ),
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            );
+      if (target == null ||
+          generation != _generation ||
+          !context.mounted ||
+          !current(id)) {
+        return;
+      }
+      if (!target.verified) {
+        try {
+          await directory.verifyContact(id, peer, target);
+        } catch (_) {
+          explain(
+            'Could not start contact verification. Finish any other verification first.',
+          );
+        }
+        return;
+      }
+      deviceNote =
+          '\nYour device: ${directory.localDevice} · Contact: ${target.device}\n';
+    }
+    if (!context.mounted) return;
     final host = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Live typing'),
         content: SingleChildScrollView(
           child: Text(
-            'You and $peer will see each other’s unsent text as you type, including edits. They can copy what they see. Only for this open chat.\n\nBoth devices must be verified. One person taps Wait first. The other taps Connect within 45 seconds.',
+            'You and $peer will see each other’s unsent text as you type, including edits. They can copy what they see. Only for this open chat.$deviceNote\n\nBoth devices must be verified. One person taps Wait first. The other taps Connect within 45 seconds.',
           ),
         ),
         actions: [
@@ -78,7 +136,7 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     try {
-      final link = client.prepareLiveDraft(id, peer);
+      final link = client.prepareLiveDraft(id, peer, target: target);
       _link = link;
       notifyListeners();
       await link.open(host: host);
@@ -101,7 +159,7 @@ class LiveTyping extends ChangeNotifier with WidgetsBindingObserver {
       if (generation != _generation) return;
       stop();
       explain(
-        'Could not connect. Check that both people joined, each has one verified device, and the homeserver offers TURN.',
+        'Could not connect. Check that both people joined, the selected devices are verified, and the homeserver offers TURN.',
       );
     }
   }

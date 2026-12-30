@@ -249,6 +249,13 @@ void main() {
       expect(left.sent, isEmpty);
       expect(find.text('Wait'), findsNothing);
       await tester.enterText(field, '');
+      first.trusted = false;
+      await menu(0);
+      await tap(find.text('Verify device peer'));
+      expect(first.checks, 1);
+      expect(left.host, isNull);
+      expect(left.sent, isEmpty);
+      first.trusted = true;
       await menu(0);
       await tap(find.text('Cancel'));
       expect(left.host, isNull);
@@ -290,11 +297,35 @@ void main() {
   );
 }
 
-class _TestClient implements MatrixClientPort, DraftClient {
+class _TestClient implements MatrixClientPort, DraftClient, DraftContacts {
   _TestClient(this.wire);
+  bool trusted = true;
+  int checks = 0;
+  @override
+  String get localDevice => 'local';
+  @override
+  List<DraftTarget> targets(String room, String peer) => [
+    DraftTarget('peer', 'fixture', trusted),
+  ];
+  @override
+  Future<void> verifyContact(
+    String room,
+    String peer,
+    DraftTarget target,
+  ) async {
+    expect(peer, wire.peer);
+    expect(target.verified, isFalse);
+    checks++;
+  }
+
   final _Wire wire;
   @override
-  DraftConnection prepareLiveDraft(String room, String peer) {
+  DraftConnection prepareLiveDraft(
+    String room,
+    String peer, {
+    DraftTarget? target,
+  }) {
+    expect(target?.verified, isTrue);
     expect(room, wire.room);
     expect(peer, wire.peer);
     return wire;

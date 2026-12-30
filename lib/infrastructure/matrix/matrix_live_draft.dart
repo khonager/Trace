@@ -34,7 +34,7 @@ class MatrixDraftLink implements DraftConnection {
   StreamSubscription<m.SyncUpdate>? _sync;
   final _ready = Completer<void>();
   bool _ended = false;
-  static m.DeviceKeys? _eligible(m.Client c, String id, String peer) {
+  static List<m.DeviceKeys> devices(m.Client c, String id, String peer) {
     final r = c.getRoomById(id);
     if (c.deviceID == null ||
         c.userID == null ||
@@ -47,7 +47,7 @@ class MatrixDraftLink implements DraftConnection {
         r.directChatMatrixID != peer ||
         peer == c.userID ||
         c.ignoredUsers.contains(peer)) {
-      return null;
+      return [];
     }
     final users = r.getParticipants();
     if (!r.participantListComplete ||
@@ -55,18 +55,34 @@ class MatrixDraftLink implements DraftConnection {
         users.any((u) => u.membership != m.Membership.join) ||
         !users.any((u) => u.id == peer) ||
         !users.any((u) => u.id == c.userID)) {
-      return null;
+      return [];
     }
     final keys = c.userDeviceKeys[peer];
-    if (keys == null || keys.outdated) return null;
-    final trusted = keys.deviceKeys.values.where(
-      (d) =>
-          d.userId == peer &&
-          d.isValid &&
-          !d.blocked &&
-          d.verified &&
-          d.encryptToDevice,
-    );
+    if (keys == null || keys.outdated) return [];
+    return keys.deviceKeys.values
+        .where(
+          (d) =>
+              d.userId == peer &&
+              d.isValid &&
+              !d.blocked &&
+              d.curve25519Key != null &&
+              d.deviceId != null &&
+              d.encryptToDevice,
+        )
+        .toList();
+  }
+
+  static m.DeviceKeys? _eligible(
+    m.Client c,
+    String id,
+    String peer,
+    String? device,
+  ) {
+    final trusted = devices(
+      c,
+      id,
+      peer,
+    ).where((d) => d.verified && (device == null || device == d.deviceId));
     return trusted.length == 1 ? trusted.single : null;
   }
 
@@ -74,7 +90,7 @@ class MatrixDraftLink implements DraftConnection {
     if (_ended || client.userID != me || client.deviceID != localDevice) {
       return null;
     }
-    final d = _eligible(client, room, peer);
+    final d = _eligible(client, room, peer, device);
     return d?.deviceId == device && d?.curve25519Key == key ? d : null;
   }
 
@@ -82,9 +98,16 @@ class MatrixDraftLink implements DraftConnection {
   bool get authorized =>
       _current != null &&
       _data?.state == rtc.RTCDataChannelState.RTCDataChannelOpen;
-  factory MatrixDraftLink.prepare(m.Client client, String room, String peer) {
-    final d = _eligible(client, room, peer);
-    if (d == null) throw StateError('Requires one verified contact device');
+  factory MatrixDraftLink.prepare(
+    m.Client client,
+    String room,
+    String peer, {
+    DraftTarget? target,
+  }) {
+    final d = _eligible(client, room, peer, target?.device);
+    if (d == null || (target != null && target.identity != d.curve25519Key)) {
+      throw StateError('Requires one verified contact device');
+    }
     return MatrixDraftLink._(
       client,
       room,

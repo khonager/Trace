@@ -47,6 +47,7 @@ final class MatrixDartClientAdapter
         MatrixRecoveryPort,
         AlertClient,
         DraftClient,
+        DraftContacts,
         CallingClientPort {
   MatrixDartClientAdapter(this._client);
 
@@ -55,12 +56,50 @@ final class MatrixDartClientAdapter
   late final alerts = MatrixAlerts(_client);
   MatrixDraftLink? _draftLink;
   @override
-  DraftConnection prepareLiveDraft(String room, String peer) {
+  String? get localDevice => _client.deviceID;
+  @override
+  List<DraftTarget> targets(String room, String peer) => [
+    if (_connectionPhase == MatrixConnectionPhase.ready)
+      for (final d in MatrixDraftLink.devices(_client, room, peer))
+        DraftTarget(d.deviceId!, d.curve25519Key!, d.verified),
+  ];
+  @override
+  Future<void> verifyContact(
+    String room,
+    String peer,
+    DraftTarget target,
+  ) async {
+    if (_connectionPhase != MatrixConnectionPhase.ready ||
+        _verifications.any((v) => !v._request.isDone)) {
+      throw StateError('Unavailable');
+    }
+    final device = MatrixDraftLink.devices(_client, room, peer).singleWhere(
+      (key) =>
+          key.deviceId == target.device &&
+          key.curve25519Key == target.identity &&
+          !key.verified,
+    );
+    final request = await device.startVerification();
+    if (_verificationRequests.isClosed) return;
+    _verificationRequests.add(_wrapVerification(request));
+  }
+
+  @override
+  DraftConnection prepareLiveDraft(
+    String room,
+    String peer, {
+    DraftTarget? target,
+  }) {
     _draftLink?.close();
     if (_connectionPhase != MatrixConnectionPhase.ready) {
       throw StateError('Sync unavailable');
     }
-    return _draftLink = MatrixDraftLink.prepare(_client, room, peer);
+    return _draftLink = MatrixDraftLink.prepare(
+      _client,
+      room,
+      peer,
+      target: target,
+    );
   }
 
   MatrixCallService? _calls;

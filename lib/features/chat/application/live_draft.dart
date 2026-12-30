@@ -2,8 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
+class DraftTarget {
+  const DraftTarget(this.device, this.identity, this.verified);
+  final String device, identity;
+  final bool verified;
+}
+
+abstract interface class DraftContacts {
+  String? get localDevice;
+  List<DraftTarget> targets(String room, String peer);
+  Future<void> verifyContact(String room, String peer, DraftTarget target);
+}
+
 abstract interface class DraftClient {
-  DraftConnection prepareLiveDraft(String room, String peer);
+  DraftConnection prepareLiveDraft(
+    String room,
+    String peer, {
+    DraftTarget? target,
+  });
 }
 
 abstract interface class DraftConnection implements DraftLink {
