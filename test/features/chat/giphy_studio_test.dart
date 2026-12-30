@@ -70,7 +70,7 @@ void main() {
     );
     await tester.pump();
     expect(studio.requests, 0);
-    await tester.tap(find.byTooltip('Search'));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(find.text('Results'), findsOneWidget);
     expect(studio.requests, greaterThan(0));

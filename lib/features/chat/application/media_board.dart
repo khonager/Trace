@@ -50,11 +50,15 @@ class MediaBoard extends ChangeNotifier {
     notifyListeners();
   }
 
-  void commit(String input, Iterable<MediaSearchKind> kinds) {
+  void commit(
+    String input,
+    Iterable<MediaSearchKind> kinds, {
+    Duration delay = const Duration(milliseconds: 200),
+  }) {
     final q = input.trim();
     if (q.isEmpty || _closed) return;
     _pause?.cancel();
-    _pause = Timer(const Duration(milliseconds: 200), () {
+    _pause = Timer(delay, () {
       for (final k in kinds) {
         unawaited(_load(k, q));
       }

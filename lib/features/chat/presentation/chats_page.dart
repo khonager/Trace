@@ -1286,7 +1286,6 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       controller: _composerController,
       edits: _userEdits,
       manualPickerOpen: _manualPickerOpen,
-      replaceable: () => _canReplaceDraft(room),
       onSend: (bytes) {
         if (_online != source || !_inRoom(room)) return;
         unawaited(_sendGiphy(room, bytes, stickers));
@@ -1300,13 +1299,13 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       _conversations[_activeConversation].id == room &&
       _locks?.locked(room) != true;
 
-  Future<void> _browseLocalStickers() async {
+  Future<void> _browseLocalStickers({bool favorites = false}) async {
     if (_conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
     final client = widget.client;
     if (client == null || _attachmentBusy) return;
     final draft = _composerController.value;
-    final idea = await chooseLocalSticker(context);
+    final idea = await chooseLocalSticker(context, favorites: favorites);
     if (!mounted ||
         idea == null ||
         !_inRoom(roomId) ||
@@ -1314,13 +1313,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         _composerController.text != draft.text) {
       return;
     }
-    if (!await previewSticker(context, idea)) return;
-    if (!_inRoom(roomId) ||
-        client != widget.client ||
-        _composerController.text != draft.text ||
-        _attachmentBusy) {
-      return;
-    }
+    if (_attachmentBusy) return;
     await _sendPickedMedia(roomId, MediaSearchKind.sticker, () async {
       final data = await rootBundle.load(idea.animation);
       return (
@@ -1349,6 +1342,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         _inRoom(room) &&
         client == widget.client &&
         draft.text == _composerController.text;
+    var localFavorites = false;
     final result = await openStudio(
       context,
       query ?? draft.text,
@@ -1356,8 +1350,13 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       _canReplaceDraft(room),
       mode: mode,
       onOtherSources: onOtherSources,
+      onLocalFavorites: () => localFavorites = true,
     );
     if (!active()) return;
+    if (localFavorites) {
+      await _browseLocalStickers(favorites: true);
+      return;
+    }
     if (draft.selection.isValid) {
       _composerController.selection = draft.selection;
     }
@@ -1438,6 +1437,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _composerController.addListener(trackEdits);
     try {
       final settings = AppearanceScope.maybeOf(context);
+      var localFavorites = false;
       String? studioQuery;
       final studio =
           !_mediaSearch.isConfigured && StudioScope.of(context).available;
@@ -1446,6 +1446,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         isScrollControlled: true,
         useSafeArea: true,
         builder: (context) => _MediaSearchSheet(
+          onLocalFavorites: () => localFavorites = true,
           openStudio: studio ? (query) => studioQuery = query : null,
           settings: settings,
           client: client,
@@ -1460,6 +1461,10 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       if (!current()) return;
       if (!changed && draft.selection.isValid) {
         _composerController.selection = draft.selection;
+      }
+      if (localFavorites && !changed) {
+        await _browseLocalStickers(favorites: true);
+        return;
       }
       if (studioQuery != null && !changed) {
         await _showStudio(studioQuery, mode);

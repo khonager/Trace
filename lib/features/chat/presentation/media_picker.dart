@@ -5,6 +5,7 @@ class _MediaSearchSheet extends StatefulWidget {
     required this.mediaSearch,
     required this.openStudio,
     required this.initialText,
+    required this.onLocalFavorites,
     required this.replaceable,
     required this.client,
     required this.room,
@@ -12,6 +13,7 @@ class _MediaSearchSheet extends StatefulWidget {
     required this.cooldowns,
     required this.favoriteStore,
   });
+  final VoidCallback onLocalFavorites;
   final String initialText, room;
   final MatrixClientPort client;
   final MediaSearchPort mediaSearch;
@@ -198,6 +200,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         _filter == (k == MediaSearchKind.gif ? 'GIFs' : 'Stickers'),
   );
   void _search([MediaSearchKind? only]) {
+    if (_sending) return;
     FocusScope.of(context).unfocus();
     setState(() => _favorites = false);
     if (!_matrix && _board.provider.isConfigured) {
@@ -301,10 +304,11 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     MediaSearchResult result,
     MediaSearchKind kind,
   ) async {
-    if (_sending || !_direct || ModalRoute.of(context)?.isCurrent != true) {
+    if (_sending || ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     final board = _board;
+    final query = _query.text;
     final replace = widget.replaceable();
     _sending = true;
     result.event?.call('onclick');
@@ -312,6 +316,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       final media = await _download(result);
       if (!mounted ||
           board != _board ||
+          query != _query.text ||
           ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
@@ -323,6 +328,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       ));
     } catch (_) {
       if (mounted) _notice('Could not load media. Try another result.');
+    } finally {
       _sending = false;
     }
   }
@@ -454,6 +460,17 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                     ),
                   ),
                   if (_provider == 'GIPHY') giphyAttribution(),
+                  if (_direct ||
+                      widget.openStudio != null && _source == 'primary')
+                    IconButton(
+                      tooltip: 'Local favorites',
+                      onPressed: () {
+                        if (_sending) return;
+                        widget.onLocalFavorites();
+                        Navigator.pop(context);
+                      },
+                      icon: const Icon(Icons.star_outline),
+                    ),
                   if (_source == 'klipy')
                     IconButton(
                       onPressed: _keyDialog,
@@ -485,6 +502,17 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                 onChanged: (text) {
                   _board.edit(text);
                   setState(() => _favorites = false);
+                  if (!_matrix &&
+                      _source == 'primary' &&
+                      _board.provider.isConfigured &&
+                      widget.openStudio == null &&
+                      !_sending) {
+                    _board.commit(
+                      text,
+                      _kinds.toList(),
+                      delay: const Duration(milliseconds: 480),
+                    );
+                  }
                 },
                 decoration: InputDecoration(
                   hintText: _matrix ? 'Find a sticker' : 'Search $_provider',
@@ -493,7 +521,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                     key: const Key('media-search-submit'),
                     tooltip: 'Search',
                     onPressed: () => _search(),
-                    icon: const Icon(Icons.arrow_forward),
+                    icon: const Icon(Icons.search),
                   ),
                   border: const OutlineInputBorder(),
                 ),
@@ -501,10 +529,10 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
               const SizedBox(height: 6),
               Text(
                 _matrix
-                    ? 'Local search. Pack media is fetched from Matrix.'
+                    ? 'Tap to send · Pack media is fetched from Matrix.'
                     : _direct
                     ? 'GIPHY · Tap a result to send'
-                    : 'Search sends this text to $_provider outside chat encryption.',
+                    : 'Searches go to $_provider outside chat encryption.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               if (!_matrix)
@@ -739,8 +767,10 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       label: '${result.title}, from ${result.source}',
       child: InkWell(
         key: Key('media-search-result-${result.id}'),
-        onTap: () =>
-            _direct ? _sendDirect(result, kind) : _preview(result, kind),
+        onTap: () => _source == 'klipy'
+            ? _preview(result, kind)
+            : _sendDirect(result, kind),
+        onLongPress: _canSave ? () => unawaited(_favorite(kind, result)) : null,
         borderRadius: BorderRadius.circular(12),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),

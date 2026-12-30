@@ -94,6 +94,7 @@ Future<StudioResult?> openStudio(
   bool Function() active,
   bool replace, {
   StudioMode mode = StudioMode.text,
+  VoidCallback? onLocalFavorites,
   ValueChanged<String>? onOtherSources,
 }) async {
   final studio = StudioScope.of(context);
@@ -110,6 +111,7 @@ Future<StudioResult?> openStudio(
         replace: replace,
         initialMode: mode,
         onOtherSources: onOtherSources,
+        onLocalFavorites: onLocalFavorites,
       ),
     ),
   );
@@ -123,12 +125,14 @@ class _Studio extends StatefulWidget {
     required this.replace,
     required this.initialMode,
     this.onOtherSources,
+    this.onLocalFavorites,
   });
   final GiphyStudio studio;
   final String draft;
   final bool replace;
   final bool Function() active;
   final StudioMode initialMode;
+  final VoidCallback? onLocalFavorites;
   final ValueChanged<String>? onOtherSources;
   @override
   State<_Studio> createState() => _StudioState();
@@ -144,7 +148,23 @@ class _StudioState extends State<_Studio> {
   http.Client? _client;
   bool _sending = false;
   GiphyContentRequest? _stickers;
+  Timer? _pause;
   String? _submitted;
+  void _edit(String value) {
+    _pause?.cancel();
+    if (_sending || !widget.active()) return;
+    if (_mode == StudioMode.text) {
+      if (_request != null) setState(() => _request = null);
+      return;
+    }
+    if (_mode == StudioMode.emoji) return;
+    if (value.trim().isEmpty) {
+      _submit();
+    } else {
+      _pause = Timer(const Duration(milliseconds: 480), _submit);
+    }
+  }
+
   void _commitAll(String term) {
     _submitted = term;
     GiphyContentRequest query(GiphyMediaType type) => GiphyContentRequest(
@@ -174,6 +194,7 @@ class _StudioState extends State<_Studio> {
 
   @override
   void dispose() {
+    _pause?.cancel();
     _client?.close();
     _query.dispose();
     super.dispose();
@@ -183,6 +204,8 @@ class _StudioState extends State<_Studio> {
     if (_sending || mode == _mode || !widget.active()) {
       return;
     }
+    final editing = _pause?.isActive == true;
+    _pause?.cancel();
     FocusScope.of(context).unfocus();
     setState(() {
       _mode = mode;
@@ -195,8 +218,11 @@ class _StudioState extends State<_Studio> {
       } else {
         _stickers = null;
         _request = _initialRequest(mode);
+        if (mode == StudioMode.all && _query.text.trim().isEmpty)
+          _commitAll("");
       }
     });
+    if (editing) _edit(_query.text);
   }
 
   GiphyContentRequest? _initialRequest(StudioMode mode) =>
@@ -218,14 +244,15 @@ class _StudioState extends State<_Studio> {
         };
 
   void _submit() {
+    _pause?.cancel();
     final term = _query.text.trim();
     if (_sending ||
-        term.isEmpty ||
+        (_mode == StudioMode.text && term.isEmpty) ||
         term.characters.length > 50 ||
         !widget.active()) {
       return;
     }
-    FocusScope.of(context).unfocus();
+    if (_mode == StudioMode.text) FocusScope.of(context).unfocus();
     if (_mode == StudioMode.all ||
         widget.initialMode == StudioMode.all &&
             (_mode == StudioMode.gif || _mode == StudioMode.sticker)) {
@@ -234,6 +261,11 @@ class _StudioState extends State<_Studio> {
       }
       return;
     }
+    if (term.isEmpty) {
+      setState(() => _request = _initialRequest(_mode));
+      return;
+    }
+    if (_request?.searchQuery == term) return;
     setState(
       () => _request = GiphyContentRequest(
         mediaType: switch (_mode) {
@@ -309,6 +341,7 @@ class _StudioState extends State<_Studio> {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
+    if (_pause?.isActive == true) return;
     _sending = true;
     final client = _client = widget.studio.client();
     final bytes = _load(client, media.url).timeout(
@@ -387,6 +420,16 @@ class _StudioState extends State<_Studio> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
+                      if (widget.onLocalFavorites != null)
+                        IconButton(
+                          tooltip: 'Local favorites',
+                          icon: const Icon(Icons.star_outline),
+                          onPressed: () {
+                            if (_sending) return;
+                            widget.onLocalFavorites!();
+                            Navigator.pop(context);
+                          },
+                        ),
                       for (final mode in StudioMode.values.where(
                         (m) =>
                             m != StudioMode.all ||
@@ -419,6 +462,7 @@ class _StudioState extends State<_Studio> {
                         TextField(
                           key: const Key('studio-query'),
                           controller: _query,
+                          onChanged: _edit,
                           maxLength: 50,
                           autocorrect: false,
                           enableSuggestions: false,
@@ -449,6 +493,7 @@ class _StudioState extends State<_Studio> {
                                   onPressed: () {
                                     if (widget.active()) {
                                       _query.text = widget.draft;
+                                      _edit(_query.text);
                                     }
                                   },
                                   child: const Text('Use draft'),

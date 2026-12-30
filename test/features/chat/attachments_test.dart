@@ -78,7 +78,7 @@ final _testGif = base64Decode(
   'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
 );
 
-Future<void> _openPreview(WidgetTester tester, {bool sticker = false}) async {
+Future<void> _tapResult(WidgetTester tester, {bool sticker = false}) async {
   await tester.tap(
     find.byKey(
       Key(
@@ -88,18 +88,8 @@ Future<void> _openPreview(WidgetTester tester, {bool sticker = false}) async {
       ),
     ),
   );
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 400));
-  await tester.runAsync(
-    () => Future<void>.delayed(const Duration(milliseconds: 300)),
-  );
   await tester.pumpAndSettle();
-  expect(find.byKey(const Key('send-reviewed-media')), findsOneWidget);
-}
-
-Future<void> _sendPreview(WidgetTester tester) async {
-  await tester.tap(find.byKey(const Key('send-reviewed-media')));
-  await tester.pumpAndSettle();
+  expect(find.byKey(const Key('send-reviewed-media')), findsNothing);
 }
 
 void main() {
@@ -167,7 +157,7 @@ void main() {
   });
 
   testWidgets(
-    'All sends one pair only on submit, switching providers keeps edited copy private',
+    'All debounces one pair after rapid edits, switching providers keeps edited copy private',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final settings = AppearanceSettings();
@@ -188,11 +178,12 @@ void main() {
         tester.widget<TextField>(field).controller!.text,
         'Wie schön ist das?',
       );
-      await tester.enterText(field, 'Wie schön');
-      await tester.pump(const Duration(seconds: 1));
+      for (final query in ['Wie', 'Wie schön x', 'Wie schön']) {
+        await tester.enterText(field, query);
+        await tester.pump(const Duration(milliseconds: 120));
+      }
       expect(media.searches, 0);
-      await tester.tap(find.byKey(const Key('media-search-submit')));
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(media.searches, 2);
       expect(find.byKey(const Key('results-gif')), findsOneWidget);
@@ -275,8 +266,7 @@ void main() {
           expect(requests, unorderedEquals(['gifs/Test', 'stickers/Test']));
           requests.clear();
         }
-        await tester.tap(find.byKey(const Key('media-search-submit')));
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
         expect(requests, unorderedEquals(['gifs/Random', 'stickers/Random']));
         final tile = find.byKey(
@@ -300,7 +290,7 @@ void main() {
   }
   for (final sticker in [false, true]) {
     testWidgets(
-      'manual ${sticker ? 'sticker' : 'GIF'} reviews a separate draft copy and only replaces after success',
+      'manual ${sticker ? 'sticker' : 'GIF'} searches a separate draft copy and only replaces after success',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         final client = _AttachmentClient();
@@ -339,14 +329,14 @@ void main() {
           tester.widget<TextField>(query).controller!.text,
           'A new phrase',
         );
-        expect(search.searches, 0);
+        final count = search.searches;
         expect(find.textContaining('outside chat encryption'), findsOneWidget);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(controller.text, draft);
         expect(controller.selection.baseOffset, 2);
-        expect(search.searches, 0);
-        Future<void> review() async {
+        expect(search.searches, count);
+        Future<void> searchAgain() async {
           await _chooseComposerAction(tester, label);
           expect(tester.widget<TextField>(query).controller!.text, draft);
           await tester.enterText(query, edited);
@@ -358,21 +348,16 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(search.query, edited);
-          await _openPreview(tester, sticker: !sticker);
-          expect(find.text('Replace draft and send'), findsOneWidget);
-          expect(client.sentName, isNull);
         }
 
-        await review();
-        await tester.tap(find.text('Cancel'));
-        await tester.pumpAndSettle();
+        await searchAgain();
         await tester.tap(find.byTooltip('Close'));
         await tester.pumpAndSettle();
         expect(controller.text, draft);
         expect(controller.selection.baseOffset, 2);
-        await review();
+        await searchAgain();
         client.failSend = true;
-        await _sendPreview(tester);
+        await _tapResult(tester, sticker: !sticker);
         expect(client.sentName, isNull);
         expect(controller.text, draft);
         expect(controller.selection.baseOffset, 2);
@@ -382,9 +367,17 @@ void main() {
           findsOneWidget,
         );
         client.failSend = false;
-        await review();
+        await searchAgain();
         client.pendingSend = Completer<void>();
-        await tester.tap(find.byKey(const Key('send-reviewed-media')));
+        await tester.tap(
+          find.byKey(
+            Key(
+              sticker
+                  ? 'media-search-result-wave'
+                  : 'media-search-result-wave-sticker',
+            ),
+          ),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pump(const Duration(milliseconds: 500));
@@ -830,8 +823,7 @@ void main() {
       );
       await tester.pump();
       expect(calls.last.path, '/first/full.gif');
-      expect(client.sentName, isNull);
-      await tester.tap(find.byKey(const Key('send-online-gif')));
+      expect(find.byKey(const Key('send-online-gif')), findsNothing);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(client.sentName, 'giphy.gif');
@@ -1081,9 +1073,7 @@ void main() {
     expect(media.query, 'waves');
     expect(media.downloads, 0);
     expect(client.sentName, isNull);
-    await _openPreview(tester);
-    expect(client.sentName, isNull);
-    await _sendPreview(tester);
+    await _tapResult(tester);
     expect(media.downloads, 1);
     expect(client.sentName, 'A-wave.gif');
     await tester.enterText(field, 'another private draft');
@@ -1097,7 +1087,7 @@ void main() {
   });
 
   testWidgets(
-    'a local animation needs confirmation, keeps the draft and cannot cross rooms',
+    'local favorites persist across sheets, never send on hold and respect room changes',
     (tester) async {
       final settings = AppearanceSettings()..mediaSuggestions = true;
       addTearDown(settings.dispose);
@@ -1119,18 +1109,25 @@ void main() {
       final lab = find.byKey(const Key('local-sticker-lab'));
       final send = find.byKey(const Key('send-suggested-sticker'));
       await _chooseComposerAction(tester, 'Local stickers');
-      await tester.tap(lab);
-      await tester.pumpAndSettle();
-      expect(send, findsOneWidget);
-      expect(client.sentName, isNull);
-      await tester.tap(find.text('Cancel'));
+      await tester.longPress(lab);
       await tester.pumpAndSettle();
       expect(client.sentName, isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await _chooseComposerAction(tester, 'Local stickers');
+      await tester.tap(find.text('Favorites'));
+      await tester.pumpAndSettle();
+      expect(lab, findsOneWidget);
+      expect(find.byKey(const Key('local-sticker-dice')), findsNothing);
+      await tester.longPress(lab);
+      await tester.pumpAndSettle();
+      expect(lab, findsNothing);
+      expect(client.sentName, isNull);
+      await tester.tap(find.text('Local stickers').last);
+      await tester.pumpAndSettle();
       await tester.tap(lab);
       await tester.pumpAndSettle();
-      await tester.tap(send);
-      await tester.pumpAndSettle();
+      expect(send, findsNothing);
       expect(client.sentName, 'sticker-lab.gif');
       expect(client.sentMimeType, 'image/gif');
       expect(client.sentBytes!.take(3), [71, 73, 70]);
@@ -1142,12 +1139,10 @@ void main() {
       await tester.enterText(field, 'Random');
       await tester.pump();
       await _chooseComposerAction(tester, 'Local stickers');
-      await tester.tap(find.byKey(const Key('local-sticker-dice')));
-      await tester.pumpAndSettle();
       client.room = 'room-2';
       updates.add(client.current);
       await tester.pumpAndSettle();
-      await tester.tap(send);
+      await tester.tap(find.byKey(const Key('local-sticker-dice')));
       await tester.pumpAndSettle();
       expect(client.sentName, isNull);
       expect(find.byKey(const Key('media-ideas')), findsNothing);
@@ -1211,9 +1206,7 @@ void main() {
     await tester.tap(find.byKey(const Key('media-search-submit')));
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
-    await _openPreview(tester);
-    expect(client.sentName, isNull);
-    await _sendPreview(tester);
+    await _tapResult(tester);
 
     expect(mediaSearch.query, 'waves');
     expect(mediaSearch.safety, MediaSearchSafety.open);

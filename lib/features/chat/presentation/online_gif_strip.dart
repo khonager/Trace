@@ -44,7 +44,6 @@ class OnlineGifStrip extends StatefulWidget {
     required this.edits,
     required this.manualPickerOpen,
     required this.onSend,
-    required this.replaceable,
   });
 
   final GifSuggestions source;
@@ -53,7 +52,6 @@ class OnlineGifStrip extends StatefulWidget {
   final Listenable edits;
   final ValueNotifier<bool> manualPickerOpen;
   final ValueChanged<Uint8List> onSend;
-  final bool Function() replaceable;
 
   @override
   State<OnlineGifStrip> createState() => _OnlineGifStripState();
@@ -185,88 +183,39 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     }
   }
 
-  Future<void> _preview(GifChoice choice) async {
-    if (!_results.contains(choice)) {
+  bool _sending = false;
+  Future<void> _send(GifChoice choice) async {
+    if (_sending ||
+        !_results.contains(choice) ||
+        ModalRoute.of(context)?.isCurrent != true)
       return;
-    }
+    _sending = true;
     _cancelSearch();
     _last = _displayed;
     final generation = _generation;
+    final draft = widget.controller.text;
     final request = _request = widget.source.request();
-    final bytes = widget.source.original(request, choice);
-    final selected = await showModalBottomSheet<Uint8List>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              giphyAttribution(),
-              if (choice.creator.isNotEmpty)
-                Text(
-                  '@${choice.creator}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              FutureBuilder<Uint8List?>(
-                future: bytes,
-                builder: (context, snapshot) {
-                  final data = snapshot.data;
-                  if (data == null) {
-                    return Padding(
-                      padding: const EdgeInsets.all(28),
-                      child: snapshot.connectionState == ConnectionState.done
-                          ? const Text('GIF unavailable')
-                          : const CircularProgressIndicator(),
-                    );
-                  }
-                  return Image(
-                    image: TransientGif(data),
-                    height: 184,
-                    fit: BoxFit.contain,
-                    semanticLabel: choice.title,
-                    errorBuilder: (_, _, _) => const Text('GIF unavailable'),
-                    frameBuilder: (context, child, frame, _) => Column(
-                      children: [
-                        child,
-                        FilledButton.icon(
-                          key: const Key('send-online-gif'),
-                          onPressed: frame == null
-                              ? null
-                              : () => Navigator.pop(context, data),
-                          icon: const Icon(Icons.send_rounded),
-                          label: Text(
-                            widget.replaceable()
-                                ? 'Replace draft and send'
-                                : widget.stickers
-                                ? 'Send sticker'
-                                : 'Send GIF',
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-            ],
+    try {
+      final selected = await widget.source.original(request, choice);
+      if (!mounted ||
+          generation != _generation ||
+          widget.controller.text != draft ||
+          !_results.contains(choice) ||
+          ModalRoute.of(context)?.isCurrent != true)
+        return;
+      if (selected == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not load media. Try another result.'),
           ),
-        ),
-      ),
-    );
-    request.close();
-    if (mounted &&
-        generation == _generation &&
-        selected != null &&
-        _results.contains(choice)) {
+        );
+        return;
+      }
       _invalidate();
       widget.onSend(selected);
+    } finally {
+      _sending = false;
+      request.close();
     }
   }
 
@@ -276,7 +225,18 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Align(alignment: Alignment.centerLeft, child: giphyAttribution()),
+        Row(
+          children: [
+            giphyAttribution(),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Tap to send',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+          ],
+        ),
         SizedBox(
           height: 66,
           child: ListView.separated(
@@ -291,7 +251,7 @@ class _OnlineGifStripState extends State<OnlineGifStrip>
                 borderRadius: BorderRadius.circular(10),
                 child: InkWell(
                   key: Key('online-gif-$i'),
-                  onTap: () => _preview(item),
+                  onTap: () => _send(item),
                   child: Image(
                     image: TransientGif(item.still),
                     width: 78,
