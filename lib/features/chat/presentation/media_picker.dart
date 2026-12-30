@@ -604,6 +604,14 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             : null,
       );
     }
+    if (_direct) {
+      return CustomScrollView(
+        slivers: [
+          for (final kind in _kinds) SliverToBoxAdapter(child: _section(kind)),
+          _combinedGrid(),
+        ],
+      );
+    }
     return ListView(
       children: [
         if (_source == 'klipy') const Text('Powered by KLIPY'),
@@ -619,7 +627,6 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             ),
           ),
         for (final k in _kinds) _section(k),
-        if (_direct) _combinedGrid(),
       ],
     );
   }
@@ -636,10 +643,8 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         }
       }
     }
-    return GridView.builder(
+    return SliverGrid.builder(
       key: const Key('media-all-grid'),
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 180,
         mainAxisSpacing: 6,

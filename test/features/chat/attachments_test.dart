@@ -103,6 +103,49 @@ Future<void> _sendPreview(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('SDK All sends tapped type once and retains a failed draft', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final studio = _FakeStudio(_testGif);
+    final client = _AttachmentClient()..failSend = true;
+    await _openChat(
+      tester,
+      client: client,
+      picker: () async => null,
+      settings: AppearanceSettings(),
+      studio: studio,
+      mediaSearch: _FakeMediaSearch()..configured = false,
+    );
+    final draft = find.byKey(const Key('message-composer-room-1'));
+    await tester.enterText(draft, 'Random');
+    for (final fail in [true, false]) {
+      client.failSend = fail;
+      await _chooseComposerAction(tester, 'GIFs & stickers');
+      expect(find.text('Select fixture'), findsNWidgets(2));
+      final tap = tester
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Select fixture').at(fail ? 0 : 1),
+          )
+          .onPressed!;
+      tap();
+      tap();
+      await tester.pumpAndSettle();
+      expect(studio.downloads, fail ? 1 : 2);
+      expect(client.sendCount, fail ? 1 : 2);
+      expect(
+        tester.widget<TextField>(draft).controller!.text,
+        fail ? 'Random' : '',
+      );
+      if (fail) {
+        expect(client.sentName, isNull);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+    }
+    expect(client.sentName, 'sticker-giphy.gif');
+    expect(client.sentMimeType, 'image/gif');
+  });
   testWidgets('room menu calls the same voice service and keeps the draft', (
     tester,
   ) async {
