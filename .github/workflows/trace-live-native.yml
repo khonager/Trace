@@ -1,0 +1,162 @@
+name: Live typing qualification
+on:
+  push:
+    branches: [qa/trace-live-native]
+    paths: ['lib/**', '.github/workflows/trace-live-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Stage only the synthetic Matrix boundaries in the debug checkout
+        run: |
+          cat > lib/live_fixture.dart <<'EOF'
+          import 'dart:async';
+          import 'package:flutter/material.dart';
+          import 'package:matrix/matrix.dart' as m;
+          // ignore: implementation_imports
+          import 'package:matrix/src/utils/cached_stream_controller.dart';
+          import 'package:trace/features/chat/application/live_draft.dart';
+          import 'package:trace/infrastructure/matrix/matrix_live_draft.dart';
+          
+          class Member implements m.User {
+            Member(this.id);
+            @override final String id;
+            @override m.Membership get membership=>m.Membership.join;
+            @override dynamic noSuchMethod(Invocation i)=>super.noSuchMethod(i);
+          }
+          class ContactRoom implements m.Room {
+            ContactRoom(this.me,this.other);
+            final String me,other;
+            @override String get directChatMatrixID=>other;
+            @override bool encrypted=true;
+            @override bool participantListComplete=true;
+            @override m.Membership membership=m.Membership.join;
+            bool third=false;
+            @override List<m.User> getParticipants([List<m.Membership> filter=const []])=>[Member(me),Member(other),if(third)Member('@third:example.org')];
+            @override dynamic noSuchMethod(Invocation i)=>super.noSuchMethod(i);
+          }
+          class KeyFixture implements m.DeviceKeys {
+            KeyFixture(this.userId);
+            @override final String userId;
+            @override bool get isValid=>true;
+            @override bool verified=true;
+            @override bool blocked=false;
+            @override bool get encryptToDevice=>true;
+            @override String get deviceId=>userId.substring(1,2);
+            @override String get curve25519Key=>'fixture-$deviceId';
+            @override dynamic noSuchMethod(Invocation i)=>super.noSuchMethod(i);
+          }
+          class Account implements m.Client {
+            Account(this.userID,this.peer);
+            @override final String userID;
+            final String peer;
+            late Account other;
+            late final room=ContactRoom(userID,peer);
+            late final key=KeyFixture(peer);
+            @override String get deviceID=>userID.substring(1,2);
+            bool online=true;
+            @override bool isLogged()=>online;
+            @override bool get isUnknownSession=>false;
+            @override bool get encryptionEnabled=>true;
+            @override final List<String> ignoredUsers=[];
+            @override m.Room? getRoomById(String id)=>id=='!test:example.org'?room:null;
+            @override late final Map<String,m.DeviceKeysList> userDeviceKeys={peer:m.DeviceKeysList(peer,this)..outdated=false..deviceKeys={key.deviceId:key}};
+            @override final onToDeviceEvent=CachedStreamController<m.ToDeviceEvent>();
+            @override final onSync=CachedStreamController<m.SyncUpdate>();
+            @override Future<m.TurnServerCredentials> getTurnServer()async=>m.TurnServerCredentials(username:'fixture',password:'disposable',ttl:600,uris:[Uri.parse('turn:10.0.2.2:3478?transport=udp')]);
+            int signals=0;
+            @override Future<void> sendToDeviceEncrypted(List<m.DeviceKeys> keys,String type,Map<String,dynamic> message,{String? messageId,bool onlyVerified=false}) async{
+              if(!onlyVerified||keys.single!=key||message.containsKey('text')||type!=MatrixDraftLink.signal)throw StateError('invalid signal');
+              signals++;
+              other.onToDeviceEvent.add(m.ToDeviceEvent(sender:userID,type:type,content:message,encryptedContent:{'algorithm':'m.olm.v1.curve25519-aes-sha2','sender_key':'fixture-$deviceID'}));
+            }
+            @override dynamic noSuchMethod(Invocation i)=>super.noSuchMethod(i);
+          }
+          Future<void> waitFor(bool Function() done)async{
+            for(int n=0;n<60;n++){if(done())return;await Future<void>.delayed(const Duration(milliseconds:100));}
+            throw StateError('timeout');
+          }
+          void main()async{
+            WidgetsFlutterBinding.ensureInitialized();
+            runApp(const MaterialApp(home:Scaffold(body:Text('Local transport test'))));
+            final a=Account('@a:example.org','@b:example.org'),b=Account('@b:example.org','@a:example.org');
+            a.other=b;b.other=a;
+            var phase='policy';
+            try{
+              MatrixDraftLink prepare(Account x)=>MatrixDraftLink.prepare(x,'!test:example.org',x.peer);
+              void denied(){try{prepare(a);}on StateError{return;}throw Exception('expected denial');}
+              a.key.verified=false;denied();a.key.verified=true;
+              a.key.blocked=true;denied();a.key.blocked=false;
+              a.room.third=true;denied();a.room.third=false;
+              a.room.encrypted=false;denied();a.room.encrypted=true;
+              a.ignoredUsers.add(a.peer);denied();a.ignoredUsers.clear();
+              a.online=false;denied();a.online=true;
+              final x=prepare(a),y=prepare(b);
+              phase='negotiation';
+              await Future.wait([x.open(host:false),y.open(host:true)]);
+              phase='consent';
+              final left=LiveDraft(x),right=LiveDraft(y);
+              left.share(true);left.watch(true);right.share(true);right.watch(true);
+              await waitFor(()=>left.requested&&right.requested);
+              phase='bidirectional';
+              left.edit('Hallo');right.edit('Hi');
+              await waitFor(()=>left.visible=='Hi'&&right.visible=='Hallo');
+              phase='clear';
+              left.clear();right.clear();
+              await waitFor(()=>left.visible.isEmpty&&right.visible.isEmpty);
+              phase='revocation';
+              a.key.verified=false;
+              left.edit('must not transmit');
+              if(!left.closed||a.signals!=1||b.signals!=1)throw StateError('not closed');
+              right.dispose();left.dispose();
+              debugPrint('LIVE_QA_PASS');
+            }catch(e){debugPrint('LIVE_QA_FAIL $phase ${e.runtimeType} ${a.signals} ${b.signals}');}
+          }
+          EOF
+          flutter build apk --debug --target-platform android-x64 -t lib/live_fixture.dart
+      - name: Isolated relay for two peers on the same disposable emulator
+        run: |
+          sudo apt-get update -qq
+          sudo systemctl mask coturn.service
+          sudo apt-get install -y -qq coturn
+          sudo ip addr add 192.0.2.12/32 dev lo
+          turnserver -n --no-cli --no-tls --no-dtls --no-tcp --no-multicast-peers --listening-ip=127.0.0.1 --relay-ip=192.0.2.12 --denied-peer-ip=0.0.0.0-255.255.255.255 --allowed-peer-ip=192.0.2.12 --realm=example.org --lt-cred-mech --user=fixture:disposable --pidfile=/tmp/fixture.pid >/tmp/fixture.log 2>&1 &
+          sleep 2
+          kill -0 $!
+          cat >/tmp/test-live <<'EOF'
+          set -eu
+          adb install -g build/app/outputs/flutter-apk/app-debug.apk
+          adb shell am start -W -n chat.trace.client/.MainActivity
+          for n in {1..85}; do
+            marker=$(adb logcat -d -s flutter:I | grep -E 'LIVE_QA_(FAIL|PASS)' || true)
+            if [ -n "$marker" ]; then echo "$marker"; grep -q LIVE_QA_PASS <<<"$marker"; exit; fi
+            sleep 1
+          done
+          exit 1
+          EOF
+      - name: Enable KVM for disposable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: bash /tmp/test-live

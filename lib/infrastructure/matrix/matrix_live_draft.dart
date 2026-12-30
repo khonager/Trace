@@ -36,7 +36,9 @@ class MatrixDraftLink implements DraftConnection {
   bool _ended = false;
   static m.DeviceKeys? _eligible(m.Client c, String id, String peer) {
     final r = c.getRoomById(id);
-    if (!c.isLogged() ||
+    if (c.deviceID == null ||
+        c.userID == null ||
+        !c.isLogged() ||
         !c.encryptionEnabled ||
         c.isUnknownSession ||
         r == null ||
@@ -58,7 +60,12 @@ class MatrixDraftLink implements DraftConnection {
     final keys = c.userDeviceKeys[peer];
     if (keys == null || keys.outdated) return null;
     final trusted = keys.deviceKeys.values.where(
-      (d) => d.isValid && !d.blocked && d.verified && d.encryptToDevice,
+      (d) =>
+          d.userId == peer &&
+          d.isValid &&
+          !d.blocked &&
+          d.verified &&
+          d.encryptToDevice,
     );
     return trusted.length == 1 ? trusted.single : null;
   }
@@ -171,7 +178,7 @@ class MatrixDraftLink implements DraftConnection {
         ..negotiated = true
         ..id = 2
         ..ordered = true
-        ..maxRetransmitTime = 300,
+        ..maxRetransmits = 2,
     );
     if (_ended) {
       await channel.close();
@@ -206,8 +213,13 @@ class MatrixDraftLink implements DraftConnection {
     } else {
       await accept();
     }
+    // flutter_webrtc asks for audio and video by default, even without tracks.
+    const dataOnly = <String, dynamic>{
+      'mandatory': {'OfferToReceiveAudio': false, 'OfferToReceiveVideo': false},
+      'optional': <dynamic>[],
+    };
     await pc.setLocalDescription(
-      host ? await pc.createOffer() : await pc.createAnswer(),
+      host ? await pc.createOffer(dataOnly) : await pc.createAnswer(dataOnly),
     );
     await complete.future.timeout(const Duration(seconds: 12));
     final sdp = (await pc.getLocalDescription())?.sdp;
@@ -245,7 +257,11 @@ class MatrixDraftLink implements DraftConnection {
         media.single.contains('UDP/DTLS/SCTP') &&
         lines.any((l) => l.startsWith('a=fingerprint:sha-256 ')) &&
         ice.isNotEmpty &&
-        ice.every((l) => l.contains(' typ relay'));
+        ice.every(
+          (l) =>
+              l.split(' ').elementAtOrNull(6) == 'typ' &&
+              l.split(' ').elementAtOrNull(7) == 'relay',
+        );
   }
 
   @override
