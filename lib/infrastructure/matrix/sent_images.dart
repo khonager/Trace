@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:matrix/matrix.dart' as m;
-import 'sent_store_stub.dart' if (dart.library.io) 'sent_store_io.dart';
+import 'sent_store_io.dart' if (dart.library.js_interop) 'sent_store_stub.dart';
 
 class _Original extends m.MatrixImageFile {
   _Original({
@@ -107,12 +107,13 @@ class SentImages {
                   sha256: (descriptor['hashes'] as Map)['sha256'] as String,
                 ),
               );
-              if (clear != null && own())
+              if (clear != null && own()) {
                 return m.MatrixFile(
                   bytes: clear,
                   name: event.content['filename'] as String? ?? event.body,
                   mimeType: event.attachmentMimetype,
                 );
+              }
             }
             remove(room.id, event.eventId);
           } on Object {
