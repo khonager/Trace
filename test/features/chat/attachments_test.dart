@@ -1376,7 +1376,7 @@ final class _FakeMediaSearch implements MediaSearchPort {
 
 final class _DialClient extends _AttachmentClient implements CallingClientPort {
   @override
-  final calls = FakeCalls();
+  final FakeCalls calls = FakeCalls();
 }
 
 class _AttachmentClient implements MatrixClientPort {

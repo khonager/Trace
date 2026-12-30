@@ -31,7 +31,54 @@ class _Stream implements MediaStream {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _Ringing extends matrix.CallSession {
+  _Ringing(super.opts);
+  int declines = 0;
+  @override
+  Future<void> reject({
+    matrix.CallErrorCode? reason,
+    bool shouldEmit = true,
+  }) async {
+    declines++;
+  }
+}
+
 void main() {
+  testWidgets('a ringing call expires once without opening the microphone', (
+    tester,
+  ) async {
+    final client = matrix.Client('timeout', database: _Database());
+    final room = matrix.Room(
+      id: '!dm:example.org',
+      client: client,
+      summary: matrix.RoomSummary.fromJson({'m.joined_member_count': 2}),
+    );
+    client.rooms.add(room);
+    final devices = _Media();
+    final service = MatrixCallService(client, platformMediaDevices: devices);
+    service.setAvailability(foreground: true, roomAllowed: (_) => true);
+    final session = _Ringing(
+      CallOptions(
+        callId: 'ringing',
+        type: matrix.CallType.kVoice,
+        dir: matrix.CallDirection.kIncoming,
+        localPartyId: 'device',
+        voip: matrix.VoIP(client, service),
+        room: room,
+        iceServers: [],
+      ),
+    );
+    session.setCallState(matrix.CallState.kRinging);
+    await service.registerListeners(session);
+    await tester.pump(const Duration(seconds: 44));
+    expect(service.current?.canAnswer, true);
+    await tester.pump(const Duration(seconds: 2));
+    expect(service.current, isNull);
+    expect(service.error, contains('No answer'));
+    expect(devices.opens, 0);
+    expect(session.declines, 1);
+    await service.close();
+  });
   test('incoming Matrix preparation never opens the microphone', () async {
     final client = matrix.Client('call-test', database: _Database());
     final room = matrix.Room(

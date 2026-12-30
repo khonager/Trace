@@ -207,8 +207,9 @@ class _CallerAvatarState extends State<_CallerAvatar> {
   void didUpdateWidget(_CallerAvatar old) {
     super.didUpdateWidget(old);
     if (old.client != widget.client ||
-        old.room.avatarMediaUri != widget.room.avatarMediaUri)
+        old.room.avatarMediaUri != widget.room.avatarMediaUri) {
       _load();
+    }
   }
 
   @override

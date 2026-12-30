@@ -13,13 +13,14 @@ import 'package:webrtc_interface/webrtc_interface.dart' as interfaces;
 class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   MatrixCallService(
     this._client, {
+    Future<void> Function(matrix.Event)? recover,
     interfaces.MediaDevices? platformMediaDevices,
     Future<rtc.MediaStream> Function(String)? createEmptyStream,
   }) : _platformMediaDevices =
            platformMediaDevices ?? rtc.navigator.mediaDevices,
        _createEmptyStream = createEmptyStream ?? rtc.createLocalMediaStream {
     _media = _VoiceMediaDevices(this);
-    _lateSignals = LateCallSignals(_client, _allowed);
+    _lateSignals = LateCallSignals(_client, _allowed, recover: recover);
     runZonedGuarded(
       () {
         _voip = _TraceVoIP(_client, this);
@@ -61,8 +62,9 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     _timedPhase = phase;
     if (phase == null ||
         phase == CallPhase.connected ||
-        phase == CallPhase.ending)
+        phase == CallPhase.ending) {
       return;
+    }
     _deadline = Timer(
       Duration(seconds: phase == CallPhase.ringing ? 45 : 30),
       () {
@@ -291,8 +293,10 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
         (_session != null && !identical(_session, session))) {
       return;
     }
-    if (session.direction == matrix.CallDirection.kOutgoing && _pending == null)
+    if (session.direction == matrix.CallDirection.kOutgoing &&
+        _pending == null) {
       return;
+    }
     if (identical(_session, session)) return;
     _session = session;
     _pending = null;

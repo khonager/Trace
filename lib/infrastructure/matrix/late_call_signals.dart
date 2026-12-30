@@ -4,7 +4,7 @@ import 'package:matrix/matrix.dart' as m;
 /// Only observe fresh live sync events. Never infer a call from ciphertext,
 /// reprocess paginated history or pass a key/request through this class.
 class LateCallSignals {
-  LateCallSignals(this.client, this.allowed) {
+  LateCallSignals(this.client, this.allowed, {this.recover}) {
     _live = client.onTimelineEvent.stream.listen(_remember);
     _calls = client.onCallEvents.stream.listen((batch) {
       for (final e in batch.whereType<m.Event>()) {
@@ -21,6 +21,8 @@ class LateCallSignals {
       }
     });
   }
+  final Future<void> Function(m.Event)? recover;
+  final Map<(String, String), DateTime> _attempts = {};
   final m.Client client;
   final bool Function(String room) allowed;
   late final StreamSubscription<m.Event> _live;
@@ -73,6 +75,29 @@ class LateCallSignals {
         ) !=
         null) {
       _schedule(e.room.id, e.content['session_id'] as String);
+    } else if (recover != null) {
+      final key = (e.room.id, e.content['session_id'] as String);
+      final now = DateTime.now();
+      _attempts.removeWhere(
+        (_, at) => now.difference(at) >= const Duration(minutes: 1),
+      );
+      if (key.$2.isEmpty ||
+          _attempts.length >= 12 ||
+          _attempts.containsKey(key)) {
+        return;
+      }
+      _attempts[key] = now;
+      Timer(const Duration(seconds: 1), () async {
+        if (_closed || !identical(_pending[e.eventId], e) || !_eligible(e)) {
+          return;
+        }
+        try {
+          await recover!(e);
+          if (!_closed) _schedule(key.$1, key.$2);
+        } catch (_) {
+          // Allow later SDK key arrival or ordinary timeline recovery.
+        }
+      });
     }
   }
 
@@ -83,8 +108,9 @@ class LateCallSignals {
         !_pending.values.any(
           (e) => e.room.id == room && e.content['session_id'] == session,
         ) ||
-        !_scheduled.add(key))
+        !_scheduled.add(key)) {
       return;
+    }
     // Give the SDK's normal decrypted sync batch priority.
     Timer(const Duration(milliseconds: 180), () {
       _scheduled.remove(key);

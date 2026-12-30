@@ -48,7 +48,24 @@ final class MatrixDartClientAdapter
   final matrix.Client _client;
   MatrixCallService? _calls;
   @override
-  CallService get calls => _calls ??= MatrixCallService(_client);
+  CallService get calls => _calls ??= MatrixCallService(
+    _client,
+    recover: (event) async {
+      final room = event.room;
+      if (_timelines.containsKey(room.id) ||
+          _client.isUnknownSession ||
+          event.messageType != matrix.MessageTypes.BadEncrypted) {
+        return;
+      }
+      final sender = event.content['sender_key'];
+      if (sender != null && sender is! String) return;
+      await _client.encryption?.keyManager.request(
+        room,
+        event.content['session_id'] as String,
+        sender as String?,
+      );
+    },
+  );
   final StreamController<MatrixClientSnapshot> _snapshots =
       StreamController.broadcast();
   final StreamController<MatrixVerificationPort> _verificationRequests =

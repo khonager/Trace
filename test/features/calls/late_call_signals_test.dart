@@ -9,9 +9,10 @@ class _Db implements m.DatabaseApi {
 }
 
 class _Client extends m.Client {
-  _Client() : super('fixture', database: _Db());
+  _Client([this.me = 'bob']) : super('fixture', database: _Db());
   @override
-  String get userID => '@bob:example.org';
+  String get userID => '@$me:example.org';
+  final String me;
   @override
   String get prevBatch => 'live';
   @override
@@ -35,7 +36,9 @@ class _Room extends m.Room {
   @override
   bool get encrypted => true;
   @override
-  String get directChatMatrixID => '@alice:example.org';
+  String get directChatMatrixID => client.userID == '@alice:example.org'
+      ? '@bob:example.org'
+      : '@alice:example.org';
 }
 
 class _Keys implements crypto.KeyManager {
@@ -52,9 +55,12 @@ class _Crypto implements crypto.Encryption {
   m.Event decryptRoomEventSync(m.Event e) => !ready
       ? e
       : m.Event(
-          type: e.eventId == 'text'
-              ? m.EventTypes.Message
-              : m.EventTypes.CallInvite,
+          type: switch (e.eventId) {
+            'text' => m.EventTypes.Message,
+            'stop' => m.EventTypes.CallHangup,
+            'answer' => m.EventTypes.CallAnswer,
+            _ => m.EventTypes.CallInvite,
+          },
           room: e.room,
           senderId: e.senderId,
           eventId: e.eventId,
@@ -70,6 +76,101 @@ class _Crypto implements crypto.Encryption {
 }
 
 void main() {
+  test(
+    'two synthetic peers receive delayed invite and answer once in both directions',
+    () async {
+      final a = _Client('alice'), b = _Client();
+      for (final pair in [(a, b), (b, a)]) {
+        final caller = pair.$1, callee = pair.$2;
+        final seen = <String>[];
+        final bridges = <LateCallSignals>[];
+        final subs = <Future<void> Function()>[];
+        for (final peer in [caller, callee]) {
+          final bridge = LateCallSignals(peer, (_) => true);
+          bridges.add(bridge);
+          peer.encryption.ready = true;
+          final subscription = peer.onCallEvents.stream.listen(
+            (events) => seen.addAll(
+              events.whereType<m.Event>().map((e) => '${peer.me}/${e.eventId}'),
+            ),
+          );
+          subs.add(subscription.cancel);
+        }
+        m.Event signal(_Client peer, String id) => m.Event(
+          type: m.EventTypes.Encrypted,
+          room: peer.room,
+          senderId: peer.room.directChatMatrixID,
+          eventId: id,
+          originServerTs: DateTime.now(),
+          content: {'session_id': 'fresh', 'can_request_session': true},
+        );
+        Future<void> deliver(_Client peer, String id) async {
+          peer.onTimelineEvent.add(signal(peer, id));
+          await Future<void>.delayed(Duration.zero);
+          peer.room.onSessionKeyReceived.add('fresh');
+          await Future<void>.delayed(const Duration(milliseconds: 230));
+        }
+
+        await deliver(callee, 'invite');
+        await deliver(caller, 'answer');
+        await deliver(caller, 'answer');
+        await deliver(callee, 'stop');
+        await deliver(callee, 'stale');
+        expect(seen, [
+          '${callee.me}/invite',
+          '${caller.me}/answer',
+          '${callee.me}/stop',
+        ]);
+        for (final bridge in bridges) {
+          await bridge.close();
+        }
+        for (final cancel in subs) {
+          await cancel();
+        }
+      }
+    },
+  );
+  test(
+    'normal sync wins over a pending retry and coalesces missing key requests',
+    () async {
+      final client = _Client();
+      var requests = 0;
+      final bridge = LateCallSignals(
+        client,
+        (_) => true,
+        recover: (event) async {
+          requests++;
+        },
+      );
+      final seen = <String>[];
+      final sub = client.onCallEvents.stream.listen(
+        (events) =>
+            seen.addAll(events.whereType<m.Event>().map((e) => e.eventId)),
+      );
+      m.Event event(String id) => m.Event(
+        type: m.EventTypes.Encrypted,
+        room: client.room,
+        senderId: client.room.directChatMatrixID,
+        eventId: id,
+        originServerTs: DateTime.now(),
+        content: {'session_id': 'late', 'can_request_session': true},
+      );
+      client.onTimelineEvent.add(event('invite'));
+      client.onTimelineEvent.add(event('text'));
+      await Future<void>.delayed(const Duration(milliseconds: 1050));
+      expect(requests, 1);
+      client.encryption.ready = true;
+      client.room.onSessionKeyReceived.add('late');
+      client.onCallEvents.add([
+        client.encryption.decryptRoomEventSync(event('invite')),
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(seen, ['invite']);
+      await bridge.close();
+      await sub.cancel();
+    },
+  );
+
   test(
     'only live eligible delayed invites reach the SDK call stream, once',
     () async {

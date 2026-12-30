@@ -58,3 +58,27 @@ Before release, test two signed-in devices and a compatible legacy Matrix client
 The implementation follows the installed Matrix 10.2.2 SDK API. Its
 [VoIP documentation](https://github.com/famedly/matrix-dart-sdk/blob/main/lib/src/voip/README.md)
 explains the delegate and one-to-one signalling model.
+
+## Delayed signalling investigation
+
+In Matrix Dart 10.2.2 a late room key may refresh the timeline without
+dispatching the invite to VoIP. The SDK reads the outer event's room and
+session fields while processing decrypted to-device keys. This is a possible
+failure path, not proof of the cause on a particular phone.
+
+Trace tracks up to 64 unresolved live events for 45 seconds in foreground,
+unlocked, joined encrypted direct chats. Normal SDK delivery has priority.
+When there is no open timeline the SDK may request a missing key after one
+second, limited to 12 distinct sessions per minute. The normal device trust
+and backup rules still apply. Only recognized decrypted signalling from the
+direct peer is eligible. Unknown ciphertext stays visible for recovery.
+
+Use the chat menu → Call or the Calls tab. Preparation and connecting have
+30-second limits, ringing has a 45-second limit. The duration starts at
+WebRTC connection. The SDK uses only homeserver TURN or a direct connection.
+
+Qualification uses synthetic SDK events and fake media. On two disposable
+accounts, verify encrypted text in both directions on the same Wi-Fi first.
+Then test both caller directions, answer, audible speech each way, mute,
+hang up and microphone release. Repeat across networks only after that passes.
+Background ringing and physical audio remain unverified.
