@@ -25,3 +25,21 @@ search proxy.
 Production use and Matrix attachments require written provider clearance
 covering download, encrypted upload, homeserver storage, recipient delivery,
 attribution and event reporting. No such approval is assumed here.
+
+## Written approval before enabling attachment delivery
+
+Ask developers@klipy.com for written authorization for an ad-free mobile
+client to download original media, encrypt bytes on-device and upload
+ciphertext to a Matrix homeserver. Specify federation, retention, optional
+backups, removals, recipient-side decryption, offline viewing, attribution,
+moderation and reporting without disclosing rooms or identities. Ask whether
+one All grid may interleave independently ranked endpoint results or needs
+a provider-ranked endpoint. See https://docs.klipy.com/integration-requirements.md.
+
+The documented additional search paths are static-memes, clips and emojis.
+Do not assume authorization or commercial access from their documentation.
+No AI generation or clip audio is enabled. Only the GIF and sticker views
+are wired in the preview. Record after authorization on a disposable device:
+show attribution, neutral search, category filters, original result order,
+one selection, recipient rendering and correct share reporting. Do not
+record credentials, private conversations, debugging or network views.

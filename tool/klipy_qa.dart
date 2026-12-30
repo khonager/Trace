@@ -41,6 +41,18 @@ void main() {
   );
 }
 
+/// Offline contract fixtures. Extra categories are not enabled for live delivery.
+enum QaCategory {
+  gifs('GIFs', 'gifs', 'image/gif'),
+  stickers('Stickers', 'stickers', 'image/gif'),
+  memes('Memes', 'static-memes', 'image/png'),
+  clips('Clips', 'clips', 'video/mp4'),
+  emoji('AI emoji', 'emojis', 'image/png');
+
+  const QaCategory(this.label, this.path, this.mime);
+  final String label, path, mime;
+}
+
 class KlipyPreview extends StatefulWidget {
   const KlipyPreview({super.key, required this.search});
   final MediaSearchPort search;
@@ -50,6 +62,7 @@ class KlipyPreview extends StatefulWidget {
 
 class _PreviewState extends State<KlipyPreview> {
   bool started = false;
+  MediaSearchKind? filter;
   final sections = <MediaSearchKind, List<MediaSearchResult>?>{};
   Future<void> _search(MediaSearchKind kind) async {
     try {
@@ -66,7 +79,7 @@ class _PreviewState extends State<KlipyPreview> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('KLIPY · Private QA')),
+    appBar: AppBar(title: const Text('Powered by KLIPY')),
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -80,7 +93,22 @@ class _PreviewState extends State<KlipyPreview> {
                 },
           child: const Text('Search KLIPY'),
         ),
-        for (final kind in MediaSearchKind.values) ...[
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'all', label: Text('All')),
+            ButtonSegment(value: 'gif', label: Text('GIFs')),
+            ButtonSegment(value: 'sticker', label: Text('Stickers')),
+          ],
+          selected: {filter?.name ?? 'all'},
+          onSelectionChanged: (values) => setState(
+            () => filter = MediaSearchKind.values
+                .where((v) => v.name == values.single)
+                .firstOrNull,
+          ),
+        ),
+        for (final kind in MediaSearchKind.values.where(
+          (v) => filter == null || filter == v,
+        )) ...[
           Text(
             kind == MediaSearchKind.gif ? 'GIFs' : 'Stickers',
             style: Theme.of(context).textTheme.titleLarge,
@@ -92,7 +120,7 @@ class _PreviewState extends State<KlipyPreview> {
           else if (started && sections[kind]!.isEmpty)
             const Text('No results')
           else if (started)
-            for (final item in sections[kind]!.take(4))
+            for (final item in sections[kind]!)
               Image.network(
                 item.previewUri.toString(),
                 height: 130,

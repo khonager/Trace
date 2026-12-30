@@ -7,6 +7,17 @@ import 'package:trace/features/chat/application/configured_media_search_client.d
 import '../../../tool/klipy_qa.dart';
 
 void main() {
+  test('documented search categories stay distinct from generation', () {
+    expect(QaCategory.values.map((c) => c.path), [
+      'gifs',
+      'stickers',
+      'static-memes',
+      'clips',
+      'emojis',
+    ]);
+    expect(QaCategory.clips.mime, 'video/mp4');
+    expect(QaCategory.emoji.mime, 'image/png');
+  });
   test('QA accepts only one matching mobile debug configuration', () {
     String? check(
       TargetPlatform p, {
