@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodChannel, LogicalKeyboardKey;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/features/chat/application/attachment_picker.dart';
@@ -152,6 +153,7 @@ void main() {
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
       final settings = AppearanceSettings()..selectMediaProvider('klipy');
       addTearDown(settings.dispose);
       final client = _AttachmentClient();
