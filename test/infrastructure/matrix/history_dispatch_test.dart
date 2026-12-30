@@ -69,7 +69,7 @@ class _Keys implements e.KeyManager {
 
 class _Crypto implements e.Encryption {
   @override
-  final keyManager = _Keys();
+  final _Keys keyManager = _Keys();
   void Function()? duringEncryption;
   @override
   Future<Envelopes> encryptToDeviceMessage(
@@ -115,7 +115,7 @@ class _Client extends DmDispatchClient {
   final attempts = <String>[];
   bool reset = false;
   @override
-  final encryption = _Crypto();
+  final _Crypto encryption = _Crypto();
   @override
   String get userID => owner;
   @override
