@@ -1781,9 +1781,30 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     if (timeline?.canLoadOlder == true) await timeline!.loadOlder();
   }
 
+  bool _historyHintShown = false;
+
   void _applyTimeline(String roomId, List<MatrixMessage> messages) {
     final index = _conversations.indexWhere((room) => room.id == roomId);
     if (index < 0 || !mounted) return;
+    if (!_historyHintShown &&
+        index == _activeConversation &&
+        messages.any((m) => m.isUndecryptable)) {
+      _historyHintShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_inRoom(roomId)) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            duration: Duration(seconds: 10),
+            showCloseIcon: true,
+            content: Text(
+              'Missing history? In Settings, verify this device with a trusted '
+              'device or choose Restore encryption keys. Keep your old device '
+              'signed in. Only available keys can restore messages.',
+            ),
+          ),
+        );
+      });
+    }
     setState(() {
       _conversations[index].messages
         ..clear()

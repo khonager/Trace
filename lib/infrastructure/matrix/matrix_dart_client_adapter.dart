@@ -999,7 +999,15 @@ final class MatrixDartClientAdapter
     final verification = _MatrixDartVerification(
       request,
       onClose: (verification) => _verifications.remove(verification),
-      onVerified: () => _requestMissingKeysForOpenTimelines(verified: true),
+      onVerified: () async {
+        if (request.userId != _client.userID) return;
+        try {
+          await _refreshOwnDeviceKeys();
+          await _requestMissingKeysForOpenTimelines(verified: true);
+        } catch (_) {
+          // The next completed sync also checks for a delayed signature.
+        }
+      },
     );
     _verifications.add(verification);
     return verification;
@@ -1381,7 +1389,37 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
     required void Function() onClose,
   }) : _timeline = timeline,
        _ownUserId = ownUserId,
-       _onClose = onClose;
+       _onClose = onClose {
+    _sync = timeline.room.client.onSyncStatus.stream.listen((update) {
+      if (update.status == matrix.SyncStatus.finished && _waiting && !_closed) {
+        unawaited(autoRequestMissingKeys());
+      }
+    });
+  }
+  late final StreamSubscription<matrix.SyncStatusUpdate> _sync;
+  bool _waiting = false,
+      _cached = false,
+      _busy = false,
+      _again = false,
+      _verifiedRetry = false;
+  bool get _trusted {
+    final c = _timeline.room.client;
+    final list = c.userDeviceKeys[_ownUserId];
+    final device = list?.deviceKeys[c.deviceID];
+    return !_closed &&
+        _ownUserId.isNotEmpty &&
+        c.userID == _ownUserId &&
+        c.encryptionEnabled &&
+        list?.outdated == false &&
+        device != null &&
+        device.isValid &&
+        !device.blocked &&
+        !c.isUnknownSession &&
+        device.hasValidSignatureChain(
+          verifiedOnly: false,
+          verifiedByTheirMasterKey: true,
+        );
+  }
 
   final SentImages images;
   final matrix.Timeline _timeline;
@@ -1592,7 +1630,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
     bool allowed() =>
         !_closed &&
         room.membership == matrix.Membership.join &&
-        (!automatic || !room.client.isUnknownSession);
+        (!automatic || _trusted);
     if (!allowed()) return 0;
     final requestedSessions = <String>{};
     final events = <matrix.Event>[];
@@ -1755,13 +1793,34 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
   }
 
   Future<void> autoRequestMissingKeys({bool verified = false}) async {
-    if (verified && !_timeline.room.client.isUnknownSession) {
-      _keyAttempts.clear();
+    if (_closed) return;
+    _verifiedRetry |= verified;
+    if (_busy) {
+      _again = true;
+      return;
     }
+    _busy = true;
     try {
-      await _recover(automatic: true);
+      do {
+        _again = false;
+        _waiting =
+            _timeline.room.membership == matrix.Membership.join &&
+            _current.any((m) => m.isUndecryptable && m.canRequestKey);
+        if (!_waiting || !_trusted) return;
+        // The SDK requests secrets from verified own devices after SAS.
+        // The backup secret may arrive several syncs after verification.
+        final cached = await _timeline.room.client.encryption!.keyManager
+            .isCached();
+        if (!_trusted) return;
+        if (_verifiedRetry || (cached && !_cached)) _keyAttempts.clear();
+        _verifiedRetry = false;
+        _cached = cached;
+        await _recover(automatic: true);
+      } while (_again && !_closed);
     } catch (_) {
-      // Keep manual retry available when a backup or peer is offline.
+      // Manual retry stays available. Never replace an unavailable backup.
+    } finally {
+      _busy = false;
     }
   }
 
@@ -1778,6 +1837,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    await _sync.cancel();
     _timeline.cancelSubscriptions();
     _onClose();
     await _updates.close();

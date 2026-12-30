@@ -17,7 +17,11 @@ class _Db implements m.DatabaseApi {
 }
 
 class _Recipient extends m.Client {
-  _Recipient() : super('receiver', database: _Db());
+  _Recipient() : super('receiver', database: _Db()) {
+    userDeviceKeys[userID] = m.DeviceKeysList(userID, this)
+      ..outdated = false
+      ..deviceKeys = {deviceID: _Own()};
+  }
   @override
   String get userID => '@receiver:example.org';
   @override
@@ -35,6 +39,16 @@ class _Recipient extends m.Client {
   Future<void> dispose({bool closeDatabase = true}) async {}
 }
 
+class _Own implements m.DeviceKeys {
+  @override
+  bool blocked = false;
+  @override
+  bool get isValid => true;
+  @override
+  dynamic noSuchMethod(Invocation i) =>
+      i.memberName == #hasValidSignatureChain ? true : super.noSuchMethod(i);
+}
+
 class _Room extends m.Room {
   _Room(m.Client c)
     : super(
@@ -47,7 +61,7 @@ class _Room extends m.Room {
     room: this,
     type: clear ? m.EventTypes.Message : m.EventTypes.Encrypted,
     eventId: id,
-    senderId: '@sender:example.org',
+    senderId: id == 'first' ? client.userID! : '@sender:example.org',
     originServerTs: DateTime.utc(2026),
     content: clear
         ? {'msgtype': 'm.text', 'body': 'fixture'}
@@ -91,6 +105,8 @@ class _Crypto implements crypto.Encryption {
 
 class _Keys implements crypto.KeyManager {
   final calls = <String>[];
+  @override
+  Future<bool> isCached() async => backup;
   bool available = false, backup = false;
   @override
   Future<void> request(
@@ -128,6 +144,38 @@ void main() {
     expect(reopened.current.map((e) => e.body), ['fixture', 'fixture']);
     expect(keys.calls.where((call) => call == 'peer'), hasLength(1));
   });
+  test(
+    'new login waits for approval then a delayed backup without a room event',
+    () async {
+      final c = _Recipient()..isUnknownSession = true;
+      final room = c.room..membership = m.Membership.join;
+      final adapter = MatrixDartClientAdapter(c);
+      addTearDown(adapter.close);
+      final view = await adapter.openTimeline(room.id);
+      final keys = c.encryption.keyManager;
+      Future<void> sync() async {
+        c.onSyncStatus.add(const m.SyncStatusUpdate(m.SyncStatus.finished));
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      await sync();
+      expect(keys.calls, isEmpty);
+      c.isUnknownSession = false;
+      await sync();
+      expect(keys.calls, ['backup', 'peer']);
+      final device = c.userDeviceKeys[c.userID]!.deviceKeys[c.deviceID]!;
+      device.blocked = true;
+      keys.backup = true;
+      await sync();
+      expect(keys.calls, ['backup', 'peer']);
+      device.blocked = false;
+      await sync();
+      await sync();
+      expect(keys.calls, ['backup', 'peer', 'backup']);
+      expect(view.current.map((m) => m.body), ['fixture', 'fixture']);
+      expect(view.current.map((m) => m.sentByMe).toSet(), {true, false});
+    },
+  );
   for (final backup in [false, true]) {
     test(
       'invite then join, backup=$backup, key arrival refreshes both events once',
