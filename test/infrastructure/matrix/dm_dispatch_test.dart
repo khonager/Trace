@@ -195,6 +195,11 @@ void main() {
       for (final c in [one, two, three]) {
         c.discover([one, two, three]);
       }
+      one.userDeviceKeys[b]!.deviceKeys['excluded'] = _Key(
+        b,
+        'excluded',
+        encryptToDevice: false,
+      );
       one.encryption.missing = 'three';
       await expectLater(one.send(), throwsException);
       expect(one.room.sent, 1);
