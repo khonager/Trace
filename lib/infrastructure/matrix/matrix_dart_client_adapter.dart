@@ -1,3 +1,5 @@
+import 'package:trace/features/chat/application/live_draft.dart';
+import 'matrix_live_draft.dart';
 import 'package:trace/features/notifications/matrix_alerts.dart';
 import 'dart:async';
 import 'package:trace/features/chat/application/matrix_packs.dart';
@@ -44,12 +46,20 @@ final class MatrixDartClientAdapter
         MatrixAccountManagementPort,
         MatrixRecoveryPort,
         AlertClient,
+        DraftClient,
         CallingClientPort {
   MatrixDartClientAdapter(this._client);
 
   final matrix.Client _client;
   @override
   late final alerts = MatrixAlerts(_client);
+  MatrixDraftLink? _draftLink;
+  @override
+  DraftConnection prepareLiveDraft(String room, String peer) {
+    _draftLink?.close();
+    return _draftLink = MatrixDraftLink.prepare(_client, room, peer);
+  }
+
   MatrixCallService? _calls;
   @override
   CallService get calls => _calls ??= MatrixCallService(
@@ -210,6 +220,7 @@ final class MatrixDartClientAdapter
 
   @override
   Future<void> logout() async {
+    _draftLink?.close();
     await alerts.init();
     await alerts.disable();
     _calls?.setAvailability(foreground: false, roomAllowed: (_) => false);
@@ -1058,6 +1069,7 @@ final class MatrixDartClientAdapter
 
   @override
   Future<void> close() async {
+    _draftLink?.close();
     alerts.close();
     await _calls?.close();
     for (final timeline in _timelines.values.toList()) {

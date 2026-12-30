@@ -1,3 +1,5 @@
+import '../application/live_draft.dart';
+import 'live_typing.dart';
 import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'audio_message.dart';
 import 'media_idea_strip.dart';
@@ -62,6 +64,7 @@ class ChatsPage extends StatefulWidget {
     this.client,
     this.navigation,
     this.openAlert,
+    this.active = true,
     this.saveAttachment,
     this.openLink,
     this.pickAttachment,
@@ -74,6 +77,7 @@ class ChatsPage extends StatefulWidget {
 
   final MatrixClientPort? client;
   final Widget? navigation;
+  final bool active;
   final ValueNotifier<String?>? openAlert;
   final Future<String?> Function(MatrixAttachmentData attachment)?
   saveAttachment;
@@ -233,6 +237,35 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
   }
 
+  late final _live = LiveTyping(
+    _composerController,
+    (id) =>
+        widget.active &&
+        _inRoom(id) &&
+        _locks?.locked(LockController.app) != true &&
+        _locks?.hidden(id) != true,
+  );
+  @override
+  void didUpdateWidget(ChatsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active || widget.client != oldWidget.client) _live.stop();
+  }
+
+  VoidCallback? get _liveAction {
+    final client = widget.client;
+    if (client is! DraftClient || _conversations.isEmpty || !widget.active)
+      return null;
+    final id = _conversations[_activeConversation].id;
+    final room = _allRooms.where((r) => r.id == id).firstOrNull;
+    final peer = room?.directUserId;
+    if (room == null || !room.encrypted || !room.isDirect || peer == null)
+      return null;
+    return () {
+      if (!_inRoom(id) || client != widget.client) return;
+      unawaited(_live.choose(context, client as DraftClient, id, peer));
+    };
+  }
+
   VoidCallback? get _voiceCall {
     final client = widget.client;
     if (client is! CallingClientPort || _conversations.isEmpty) return null;
@@ -242,6 +275,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     return () {
       if (!mounted || !_inRoom(id) || widget.client != client) return;
       FocusScope.of(context).unfocus();
+      _live.stop();
       final calls = (client as CallingClientPort).calls;
       if (!calls.busy && calls.current == null) unawaited(calls.start(room));
     };
@@ -405,6 +439,12 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _locks = LockScope.of(context);
+    if (_live.room case final id?) {
+      if (_locks?.locked(id) == true ||
+          _locks?.locked(LockController.app) == true ||
+          _locks?.hidden(id) == true)
+        _live.stop();
+    }
     if (widget.client != null) {
       _applyRooms(_allRooms);
     } else {
@@ -444,6 +484,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _overviewScrollController.dispose();
     _userEdits.dispose();
     _manualPickerOpen.dispose();
+    _live.dispose();
     _composerController.dispose();
     super.dispose();
   }
@@ -470,6 +511,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   }
 
   Future<void> _settleWorkspace({required bool open}) async {
+    if (!open) _live.stop();
     final target = open ? 1.0 : 0.0;
     final distance = (target - _workspaceTransition.value).abs();
     final workspaceDuration = Duration(
@@ -511,6 +553,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   }
 
   void _onHorizontalDragStart(DragStartDetails details) {
+    _live.stop();
     _workspaceTransition.stop();
     _avatarPromotion.stop();
     _fromListTap = false;
@@ -571,6 +614,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   }
 
   Future<void> _sendMessage() async {
+    _live.clear();
     final body = _composerController.text.trim();
     if (_attachmentBusy || _conversations.isEmpty) return;
     final targetRoom = _conversations[_activeConversation].id;
@@ -626,6 +670,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         });
       } catch (error) {
         if (!mounted) return;
+        _live.stop();
         _composerController.text = body;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1101,6 +1146,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   }
 
   void _switchComposerTo(int index, {bool clearUnread = false}) {
+    _live.stop();
     if (_conversations.isNotEmpty) {
       _drafts[_conversations[_activeConversation].id] =
           _composerController.text;
@@ -1119,7 +1165,11 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     if (_conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
     _drafts[roomId] = value;
-    if (_online != null) _userEdits.value++;
+    if (_live.active) {
+      _live.edit(roomId, value);
+    } else if (_online != null) {
+      _userEdits.value++;
+    }
     final client = widget.client;
     if (client == null) return;
     _typingStopTimer?.cancel();
@@ -1321,6 +1371,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
   void _clearReplacedDraft(String room, MatrixClientPort client) {
     _typingStopTimer?.cancel();
     unawaited(client.setTyping(room, false).catchError((_) {}));
+    _live.clear();
     _drafts.remove(room);
     _composerController.clear();
   }
@@ -1561,6 +1612,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
           : updated.indexWhere((room) => room.id == activeId);
       _activeConversation = activeIndex < 0 ? 0 : activeIndex;
       if (activeId != null && activeIndex < 0) {
+        _live.stop();
         _drafts[activeId] = _composerController.text;
         _composerController.text = updated.isEmpty
             ? ''
@@ -1605,6 +1657,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
 
   void _selectContext(String? contextId) {
     if (_selectedContextId == contextId) return;
+    _live.stop();
     _selectedContextId = contextId;
     if (widget.client == null) {
       final conversations = _conversationCache.values
@@ -1961,6 +2014,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
               onTogglePinned: widget.client == null
                   ? null
                   : () => _togglePinned(_conversations[_activeConversation]),
+              live: _live,
+              onLive: _liveAction,
               onCall: _voiceCall,
               onProfileHistory:
                   _allRooms.any(
@@ -2102,6 +2157,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
               onTogglePinned: widget.client == null
                   ? null
                   : () => _togglePinned(_conversations[_activeConversation]),
+              live: _live,
+              onLive: _liveAction,
               onCall: _voiceCall,
               onProfileHistory:
                   _allRooms.any(
@@ -2254,6 +2311,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
 
 // The moving pane keeps the timeline, composer and attachment state mounted.
 // Only the background, rail toggle and avatar handoff depend on these values.
+
 class _PaneMotion extends InheritedWidget {
   const _PaneMotion({
     required this.pageLeft,
@@ -2757,6 +2815,8 @@ class _FocusedChatWorkspace extends StatelessWidget {
     required this.onOpenReply,
     required this.onTogglePinned,
     required this.onLeave,
+    required this.live,
+    required this.onLive,
     required this.onCall,
     required this.onProfileHistory,
     required this.replyLabel,
@@ -2798,6 +2858,8 @@ class _FocusedChatWorkspace extends StatelessWidget {
   final ValueChanged<String> onOpenReply;
   final VoidCallback? onTogglePinned;
   final VoidCallback? onLeave;
+  final LiveTyping live;
+  final VoidCallback? onLive;
   final VoidCallback? onCall;
   final VoidCallback? onProfileHistory;
   final String? replyLabel;
@@ -2840,6 +2902,8 @@ class _FocusedChatWorkspace extends StatelessWidget {
         onOpenReply: onOpenReply,
         onTogglePinned: onTogglePinned,
         onLeave: onLeave,
+        live: live,
+        onLive: onLive,
         onCall: onCall,
         onProfileHistory: onProfileHistory,
         replyLabel: replyLabel,
@@ -3079,6 +3143,8 @@ class _ConversationView extends StatelessWidget {
     required this.onOpenReply,
     required this.onTogglePinned,
     required this.onLeave,
+    required this.live,
+    required this.onLive,
     required this.onCall,
     required this.onProfileHistory,
     required this.replyLabel,
@@ -3119,6 +3185,8 @@ class _ConversationView extends StatelessWidget {
   final ValueChanged<String> onOpenReply;
   final VoidCallback? onTogglePinned;
   final VoidCallback? onLeave;
+  final LiveTyping live;
+  final VoidCallback? onLive;
   final VoidCallback? onCall;
   final VoidCallback? onProfileHistory;
   final String? replyLabel;
@@ -3252,7 +3320,8 @@ class _ConversationView extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (onCall != null ||
+                if (onLive != null ||
+                    onCall != null ||
                     onTogglePinned != null ||
                     onLeave != null ||
                     onProfileHistory != null)
@@ -3260,12 +3329,24 @@ class _ConversationView extends StatelessWidget {
                     key: Key('room-actions-${conversation.id}'),
                     tooltip: 'Room actions',
                     onSelected: (value) {
+                      if (value == 'live') onLive?.call();
                       if (value == 'call') onCall?.call();
                       if (value == 'history') onProfileHistory?.call();
                       if (value == 'pin') onTogglePinned?.call();
                       if (value == 'leave') onLeave!();
                     },
                     itemBuilder: (context) => [
+                      if (onLive != null)
+                        PopupMenuItem(
+                          value: 'live',
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.edit_note),
+                            title: Text(
+                              live.active ? 'Stop live typing' : 'Live typing',
+                            ),
+                          ),
+                        ),
                       if (onCall != null)
                         const PopupMenuItem(
                           value: 'call',
@@ -3414,6 +3495,7 @@ class _ConversationView extends StatelessWidget {
               ],
             ),
           ),
+          LiveTypingBar(live: live, room: conversation.id),
           _MessageComposer(
             controller: composerController,
             conversationId: conversation.id,
@@ -3425,7 +3507,14 @@ class _ConversationView extends StatelessWidget {
             onTogglePinned: onToggleComposerActionPinned,
             onKeyboardContent: onKeyboardContent,
             onChanged: onComposerChanged,
-            mediaIdeas: mediaIdeas,
+            mediaIdeas: mediaIdeas == null
+                ? null
+                : ListenableBuilder(
+                    listenable: live,
+                    builder: (_, child) =>
+                        live.active ? const SizedBox.shrink() : child!,
+                    child: mediaIdeas,
+                  ),
             replyLabel: replyLabel,
             attachmentBusy: attachmentBusy,
             onCancelReply: onCancelReply,

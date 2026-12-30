@@ -1,13 +1,25 @@
 # Live typing extension
 
-Status: design draft. No live draft text is transmitted in Android dev.94
-or iOS 0.1.0 (24.2). No event type is registered or implemented.
+Status: isolated prototype only. Android dev.94 and iOS 24.2 do not transmit
+live draft text. No production composer is connected on this branch.
 
-After first-message recovery, test two synthetic clients before any physical
-opt-in trial. Require per-recipient consent controls, recipient hiding, device
-authorization, room and sender binding, monotonic updates, short expiry and
-a few updates per second at most. Never replay offline drafts. Clear on send,
-cancel, navigation, disable or block. Do not store drafts as room history.
+The synthetic two-client widget bench in test/features/chat/live_draft_test.dart
+models sender opt-in, a separate receiver switch and a 350 ms throttle. It
+keeps a full snapshot of at most 512 UTF-16 units for at most three seconds.
+Frames bind the room, users, channel session, consent generation and sequence.
+
+Matrix SDK 10.2.2 persists failed to-device sends and stores its last Olm
+payload. The experimental adapter uses Olm only for connection descriptions.
+It requires one verified contact device in a joined encrypted two-person DM.
+It proposes a relay-only WebRTC data channel for the text. Setup metadata
+may be queued and is rejected after 30 seconds. Draft frames never go
+through Matrix sendToDevice or room messages.
+
+Before integration, test authenticated signaling on two disposable devices,
+including relay-only ICE, authorization changes, disconnects, app lifecycle,
+navigation, locked chats, clearing after send, and stale frames. Confirm no
+pre-existing composer contents can be disclosed when opting in. No transport
+or real device qualification is implied by the synthetic fixture.
 
 ## Behavior
 

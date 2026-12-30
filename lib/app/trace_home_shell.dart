@@ -164,6 +164,8 @@ class _TraceHomeShellState extends State<TraceHomeShell>
                   index: _page.index,
                   children: [
                     ChatsPage(
+                      active:
+                          _page == TracePage.chats && _calls?.current == null,
                       openAlert: _openAlert,
                       client: widget.controller?.client,
                       navigation: _navigation(),
