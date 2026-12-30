@@ -418,12 +418,18 @@ final class MatrixDartClientAdapter
     required Uint8List bytes,
     required String mimeType,
   }) async {
+    final target = _room(roomId);
+    // The SDK otherwise uploads raw bytes if file encryption is unavailable.
+    if (target.encrypted &&
+        (!_client.fileEncryptionEnabled || !_client.encryptionEnabled)) {
+      throw StateError('Encryption is not ready. Try again after sync.');
+    }
     final file = matrix.MatrixFile.fromMimeType(
       bytes: bytes,
       name: name,
       mimeType: mimeType,
     );
-    final sent = await _room(roomId).sendFileEvent(
+    final sent = await target.sendFileEvent(
       file,
       txid: 'trace-file-${DateTime.now().microsecondsSinceEpoch}',
       displayPendingEvent: true,
