@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:matrix/matrix.dart' as matrix;
 import 'package:matrix/src/voip/models/call_options.dart';
@@ -44,9 +45,7 @@ class _Ringing extends matrix.CallSession {
 }
 
 void main() {
-  testWidgets('a ringing call expires once without opening the microphone', (
-    tester,
-  ) async {
+  test('a ringing call expires once without opening the microphone', () async {
     final client = matrix.Client('timeout', database: _Database());
     final room = matrix.Room(
       id: '!dm:example.org',
@@ -55,7 +54,11 @@ void main() {
     );
     client.rooms.add(room);
     final devices = _Media();
-    final service = MatrixCallService(client, platformMediaDevices: devices);
+    final service = MatrixCallService(
+      client,
+      platformMediaDevices: devices,
+      ringingLimit: const Duration(milliseconds: 100),
+    );
     service.setAvailability(foreground: true, roomAllowed: (_) => true);
     final session = _Ringing(
       CallOptions(
@@ -70,10 +73,13 @@ void main() {
     );
     session.setCallState(matrix.CallState.kRinging);
     await service.registerListeners(session);
-    await tester.pump(const Duration(seconds: 44));
     expect(service.current?.canAnswer, true);
-    await tester.pump(const Duration(seconds: 2));
-    await tester.idle();
+    final done = Completer<void>();
+    service.addListener(() {
+      if (service.current == null && !service.busy && !done.isCompleted)
+        done.complete();
+    });
+    await done.future.timeout(const Duration(seconds: 3));
     expect(session.declines, 1);
     expect(service.current, isNull);
     expect(service.error, contains('No answer'));

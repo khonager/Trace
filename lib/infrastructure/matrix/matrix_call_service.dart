@@ -13,6 +13,7 @@ import 'package:webrtc_interface/webrtc_interface.dart' as interfaces;
 class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   MatrixCallService(
     this._client, {
+    this.ringingLimit = const Duration(seconds: 45),
     Future<void> Function(matrix.Event)? recover,
     interfaces.MediaDevices? platformMediaDevices,
     Future<rtc.MediaStream> Function(String)? createEmptyStream,
@@ -34,6 +35,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
       },
     );
   }
+  final Duration ringingLimit;
   final matrix.Client _client;
   late final LateCallSignals _lateSignals;
   final interfaces.MediaDevices _platformMediaDevices;
@@ -66,7 +68,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
       return;
     }
     _deadline = Timer(
-      Duration(seconds: phase == CallPhase.ringing ? 45 : 30),
+      phase == CallPhase.ringing ? ringingLimit : const Duration(seconds: 30),
       () {
         if (_closed || current?.phase != phase) return;
         _error = phase == CallPhase.ringing
@@ -220,7 +222,9 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
         rethrow;
       }
       if (generation != _generation || !_allowed(session.room.id)) {
-        await session.hangup(reason: matrix.CallErrorCode.userHangup);
+        await session
+            .hangup(reason: matrix.CallErrorCode.userHangup)
+            .timeout(const Duration(seconds: 5));
       }
     } catch (_) {
       _error =
@@ -261,8 +265,8 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     } catch (_) {
       await session.cleanUp();
     } finally {
-      await _release(session);
       if (identical(_session, session)) _session = null;
+      await _release(session);
     }
   }
 
