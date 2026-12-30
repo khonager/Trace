@@ -1,5 +1,7 @@
 import 'package:trace/features/chat/application/live_draft.dart';
 import 'matrix_live_draft.dart';
+import 'sent_images.dart';
+import 'package:trace/core/matrix/original_attachment.dart';
 import 'package:trace/features/notifications/matrix_alerts.dart';
 import 'dart:async';
 import 'package:trace/features/chat/application/matrix_packs.dart';
@@ -42,6 +44,7 @@ matrix.Client createMatrixDartClient({
 final class MatrixDartClientAdapter
     implements
         MatrixClientPort,
+        OriginalAttachmentSender,
         MatrixPacks,
         MatrixAccountManagementPort,
         MatrixRecoveryPort,
@@ -52,6 +55,16 @@ final class MatrixDartClientAdapter
   MatrixDartClientAdapter(this._client);
 
   final matrix.Client _client;
+  SentImages? _images;
+  SentImages get _sentImages {
+    final account = _client.userID ?? '';
+    if (_images?.account != account) {
+      _images?.close();
+      _images = SentImages(account);
+    }
+    return _images!;
+  }
+
   @override
   late final alerts = MatrixAlerts(_client);
   MatrixDraftLink? _draftLink;
@@ -158,6 +171,12 @@ final class MatrixDartClientAdapter
     if (_initialized) return;
     _initialized = true;
     _subscriptions.addAll([
+      _client.onTimelineEvent.stream.listen((event) {
+        if (event.type == matrix.EventTypes.Redaction) {
+          final target = event.redacts ?? event.content['redacts'];
+          if (target is String) _sentImages.remove(event.room.id, target);
+        }
+      }),
       _client.onSync.stream.listen((_) => _publish()),
       _client.onSyncStatus.stream.listen(_handleSyncStatus),
       _client.onLoginStateChanged.stream.listen(_handleLoginState),
@@ -272,6 +291,8 @@ final class MatrixDartClientAdapter
     }
     _timelines.clear();
     _mediaDownloads.clear();
+    await _sentImages.purge();
+    _images = null;
     await _client.logout();
     _account = null;
     _connectionPhase = MatrixConnectionPhase.signedOut;
@@ -291,6 +312,7 @@ final class MatrixDartClientAdapter
     );
     timeline = _MatrixDartTimeline(
       timeline: sdkTimeline,
+      images: _sentImages,
       ownUserId: _client.userID ?? '',
       onClose: () => _timelines.remove(roomId),
     );
@@ -515,7 +537,21 @@ final class MatrixDartClientAdapter
     required String name,
     required Uint8List bytes,
     required String mimeType,
-  }) async {
+  }) => _sendFile(roomId, name, bytes, mimeType, false);
+  @override
+  Future<void> sendOriginal({
+    required String roomId,
+    required String name,
+    required Uint8List bytes,
+    required String mimeType,
+  }) => _sendFile(roomId, name, bytes, mimeType, true);
+  Future<void> _sendFile(
+    String roomId,
+    String name,
+    Uint8List bytes,
+    String mimeType,
+    bool original,
+  ) async {
     final target = _room(roomId);
     // The SDK otherwise uploads raw bytes if file encryption is unavailable.
     if (target.encrypted &&
@@ -528,10 +564,11 @@ final class MatrixDartClientAdapter
       name: name,
       mimeType: mimeType,
     );
-    final sent = await target.sendFileEvent(
+    final sent = await _sentImages.send(
+      target,
       file,
-      txid: 'trace-file-${DateTime.now().microsecondsSinceEpoch}',
-      displayPendingEvent: true,
+      'trace-file-${DateTime.now().microsecondsSinceEpoch}',
+      original: original,
     );
     if (sent == null) throw StateError('Media delivery was not confirmed.');
   }
@@ -1016,6 +1053,8 @@ final class MatrixDartClientAdapter
         _connectionPhase = MatrixConnectionPhase.syncing;
         unawaited(_refreshAccount().then((_) => _publish()));
       case matrix.LoginState.loggedOut:
+        unawaited(_images?.purge());
+        _images = null;
         _account = null;
         _connectionPhase = MatrixConnectionPhase.signedOut;
         _publish();
@@ -1157,6 +1196,7 @@ final class MatrixDartClientAdapter
   @override
   Future<void> close() async {
     _draftLink?.close();
+    _images?.close();
     alerts.close();
     await _calls?.close();
     for (final timeline in _timelines.values.toList()) {
@@ -1335,6 +1375,7 @@ final class _MatrixDartVerification implements MatrixVerificationPort {
 
 final class _MatrixDartTimeline implements MatrixTimelinePort {
   _MatrixDartTimeline({
+    required this.images,
     required matrix.Timeline timeline,
     required String ownUserId,
     required void Function() onClose,
@@ -1342,6 +1383,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
        _ownUserId = ownUserId,
        _onClose = onClose;
 
+  final SentImages images;
   final matrix.Timeline _timeline;
   final String _ownUserId;
   final void Function() _onClose;
@@ -1518,9 +1560,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
     final event = _timeline.events.firstWhere(
       (event) => event.eventId == eventId,
     );
-    final file = await event.downloadAndDecryptAttachment(
-      getThumbnail: thumbnail,
-    );
+    final file = await images.load(event, thumbnail);
     return MatrixAttachmentData(
       bytes: file.bytes,
       name: file.name,
@@ -1731,6 +1771,7 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
       (event) => event.eventId == eventId,
     );
     await event.redactEvent(reason: reason);
+    images.remove(event.room.id, eventId);
   }
 
   @override

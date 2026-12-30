@@ -34,6 +34,7 @@ import '../application/profile_history.dart';
 import 'profile_history_dialog.dart';
 import '../application/clipboard_attachments.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
+import 'package:trace/core/matrix/original_attachment.dart';
 import 'package:trace/features/chat/application/attachment_picker.dart';
 import 'package:trace/features/chat/presentation/typing_bubble.dart';
 import 'package:trace/features/chat/application/composer_actions.dart';
@@ -1212,7 +1213,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
           : file.name.trim();
       final bytes = await file.readAsBytes();
       if (bytes.isEmpty) throw Exception('The selected file is empty.');
-      await client.sendFile(
+      await client.sendPickedFile(
         roomId: roomId,
         name: fileName,
         bytes: bytes,
