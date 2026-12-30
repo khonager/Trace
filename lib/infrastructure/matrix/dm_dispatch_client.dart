@@ -121,16 +121,17 @@ class DmDispatchClient extends m.Client {
 
   @override
   Future<void> sendToDeviceEncrypted(
-    List<m.DeviceKeys> devices,
-    String type,
+    List<m.DeviceKeys> deviceKeys,
+    String eventType,
     Map<String, dynamic> message, {
     String? messageId,
     bool onlyVerified = false,
   }) async {
     final history = Zone.current[_history];
-    if (history is VerifiedTransfer && type == m.EventTypes.ForwardedRoomKey) {
-      if (devices.length != 1 ||
-          !identical(devices.single, history.request.requestingDevice) ||
+    if (history is VerifiedTransfer &&
+        eventType == m.EventTypes.ForwardedRoomKey) {
+      if (deviceKeys.length != 1 ||
+          !identical(deviceKeys.single, history.request.requestingDevice) ||
           history.trust != HistoryTrust.verified ||
           history.expected != null) {
         throw _Incomplete();
@@ -139,8 +140,8 @@ class DmDispatchClient extends m.Client {
       history.expected = messageId;
     }
     return super.sendToDeviceEncrypted(
-      devices,
-      type,
+      deviceKeys,
+      eventType,
       message,
       messageId: messageId,
       onlyVerified: onlyVerified,
