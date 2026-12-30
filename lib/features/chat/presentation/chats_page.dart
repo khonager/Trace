@@ -1340,7 +1340,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _showMediaSearch([StudioMode mode = StudioMode.gif]) async {
+  Future<void> _showMediaSearch([StudioMode mode = StudioMode.all]) async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;

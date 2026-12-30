@@ -59,6 +59,12 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     if (saved == 'klipy' || saved == 'matrix') _source = saved!;
     _board = _newBoard();
     if (_source == 'klipy') unawaited(_readKey(restoring: true));
+    if (_source == 'primary' &&
+        _giphy &&
+        _query.text.trim().isNotEmpty &&
+        _query.text.trim().characters.length <= 50) {
+      _board.commit(_query.text, MediaSearchKind.values);
+    }
     _restore();
   }
 
@@ -289,6 +295,38 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     return DownloadedMedia(bytes: bytes, mimeType: r.mimeType);
   }
 
+  bool get _direct => _source == 'primary' && _giphy;
+  bool _sending = false;
+  Future<void> _sendDirect(
+    MediaSearchResult result,
+    MediaSearchKind kind,
+  ) async {
+    if (_sending || !_direct || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final board = _board;
+    final replace = widget.replaceable();
+    _sending = true;
+    result.event?.call('onclick');
+    try {
+      final media = await _download(result);
+      if (!mounted ||
+          board != _board ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      Navigator.pop<_MediaPick>(context, (
+        kind: kind,
+        result: result,
+        media: media,
+        replace: replace,
+      ));
+    } catch (_) {
+      if (mounted) _notice('Could not load media. Try another result.');
+      _sending = false;
+    }
+  }
+
   Future<void> _preview(MediaSearchResult result, MediaSearchKind kind) async {
     FocusScope.of(context).unfocus();
     final replace = widget.replaceable();
@@ -441,7 +479,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                 autocorrect: false,
                 enableSuggestions: false,
                 enableIMEPersonalizedLearning: false,
-                autofocus: true,
+                autofocus: _query.text.isEmpty,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _search(),
                 onChanged: (text) {
@@ -464,6 +502,8 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
               Text(
                 _matrix
                     ? 'Local search. Pack media is fetched from Matrix.'
+                    : _direct
+                    ? 'GIPHY · Tap a result to send'
                     : 'Search sends this text to $_provider outside chat encryption.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -579,7 +619,34 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             ),
           ),
         for (final k in _kinds) _section(k),
+        if (_direct) _combinedGrid(),
       ],
+    );
+  }
+
+  Widget _combinedGrid() {
+    final entries = <({MediaSearchKind kind, MediaSearchResult item})>[];
+    final lists = {
+      for (final kind in _kinds) kind: _board.sections[kind]!.results,
+    };
+    for (var i = 0; lists.values.any((items) => i < items.length); i++) {
+      for (final entry in lists.entries) {
+        if (i < entry.value.length)
+          entries.add((kind: entry.key, item: entry.value[i]));
+      }
+    }
+    return GridView.builder(
+      key: const Key('media-all-grid'),
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 180,
+        mainAxisSpacing: 6,
+        crossAxisSpacing: 6,
+      ),
+      itemCount: entries.length,
+      itemBuilder: (_, index) =>
+          _tile(entries[index].item, entries[index].kind),
     );
   }
 
@@ -597,6 +664,13 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         section.displayed == null &&
         !section.busy &&
         section.failure == null) {
+      return const SizedBox.shrink();
+    }
+    if (_direct &&
+        !previous &&
+        !section.busy &&
+        section.failure == null &&
+        items.isNotEmpty) {
       return const SizedBox.shrink();
     }
     return Column(
@@ -629,7 +703,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
           ),
         if (items.isEmpty && (_favorites || section.displayed != null))
           Text(_favorites ? 'No favorites yet' : 'No matches'),
-        if (items.isNotEmpty)
+        if (!_direct && items.isNotEmpty)
           SizedBox(
             height: sticker ? 112 : 136,
             child: GridView.builder(
@@ -659,7 +733,8 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       label: '${result.title}, from ${result.source}',
       child: InkWell(
         key: Key('media-search-result-${result.id}'),
-        onTap: () => _preview(result, kind),
+        onTap: () =>
+            _direct ? _sendDirect(result, kind) : _preview(result, kind),
         borderRadius: BorderRadius.circular(12),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),

@@ -220,7 +220,7 @@ void main() {
       final draft = find.byKey(const Key('message-composer-room-1'));
       await tester.enterText(draft, 'Test');
       await _chooseComposerAction(tester, 'GIFs & stickers');
-      expect(find.textContaining('to GIPHY outside'), findsOneWidget);
+      expect(find.textContaining('Tap a result to send'), findsOneWidget);
       await tester.enterText(
         find.byKey(const Key('media-search-gif')),
         'Random',
@@ -230,9 +230,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
       expect(requests, unorderedEquals(['gifs/Random', 'stickers/Random']));
-      await _openPreview(tester, sticker: sticker);
-      expect(client.sentName, isNull);
-      await _sendPreview(tester);
+      final tile = find.byKey(
+        Key(
+          sticker
+              ? 'media-search-result-wave-sticker'
+              : 'media-search-result-wave',
+        ),
+      );
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('send-reviewed-media')), findsNothing);
       expect(client.sentName, sticker ? 'sticker-A-wave.gif' : 'A-wave.gif');
       expect(tester.widget<TextField>(draft).controller!.text, isEmpty);
       expect(settings.mediaProvider, 'klipy');
@@ -364,10 +371,16 @@ void main() {
     );
     await tester.enterText(query, 'Random');
     await tester.pumpAndSettle();
-    expect(studio.requests, isEmpty);
+    expect(studio.requests.map((r) => r.searchQuery), [
+      'Wie schön ist das?',
+      'Wie schön ist das?',
+    ]);
     await tester.tap(find.byTooltip('Search'));
     await tester.pumpAndSettle();
-    expect(studio.requests.single.searchQuery, 'Random');
+    expect(
+      studio.requests.where((r) => r.searchQuery == 'Random'),
+      hasLength(2),
+    );
     await tester.tap(find.byTooltip('Other media sources'));
     await tester.pumpAndSettle();
     expect(
@@ -388,7 +401,7 @@ void main() {
     expect(client.sentName, isNull);
   });
   testWidgets(
-    'Studio opens directly, waits for Animate and previews before sending',
+    'Studio opens directly, waits for Animate and sends on selection',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       final fixture = await rootBundle.load('assets/sparks/lab.gif');
@@ -447,21 +460,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(studio.requests.last.requestType, GiphyContentRequestType.emoji);
       expect(studio.requests.last.searchQuery, isNull);
-      for (final send in [false, true]) {
-        await tester.tap(find.text('Select fixture'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 400)),
-        );
-        await tester.pump();
-        expect(client.sentName, isNull);
-        expect(find.text('@fixture'), findsOneWidget);
-        await tester.tap(find.text(send ? 'Replace draft and send' : 'Cancel'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 550));
-        await tester.pump(const Duration(milliseconds: 550));
-      }
+      await tester.tap(find.text('Select fixture'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-send')), findsNothing);
       expect(client.sentName, 'sticker-giphy.gif');
       expect(client.sentBytes, studio.bytes);
       expect(tester.widget<TextField>(field).controller!.text, isEmpty);

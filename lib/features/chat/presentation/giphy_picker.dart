@@ -13,7 +13,7 @@ import 'package:http/http.dart' as http;
 
 import 'online_gif_strip.dart';
 
-enum StudioMode { text, emoji, gif, sticker }
+enum StudioMode { all, gif, sticker, text, emoji }
 
 typedef StudioMedia = ({String url, String creator});
 typedef StudioResult = ({Uint8List bytes, bool sticker});
@@ -142,12 +142,34 @@ class _StudioState extends State<_Studio> {
   late StudioMode _mode = widget.initialMode;
   GiphyContentRequest? _request;
   http.Client? _client;
-  bool _preview = false;
+  bool _sending = false;
+  GiphyContentRequest? _stickers;
+  String? _submitted;
+  void _commitAll(String term) {
+    _submitted = term;
+    GiphyContentRequest query(GiphyMediaType type) => GiphyContentRequest(
+      mediaType: type,
+      rating: GiphyRating.g,
+      requestType: GiphyContentRequestType.search,
+      searchQuery: term,
+    );
+    _request = term.isEmpty
+        ? GiphyContentRequest.trendingGifs(rating: GiphyRating.g)
+        : query(GiphyMediaType.gif);
+    _stickers = term.isEmpty
+        ? GiphyContentRequest.trendingStickers(rating: GiphyRating.g)
+        : query(GiphyMediaType.sticker);
+  }
 
   @override
   void initState() {
     super.initState();
-    _request = _initialRequest(_mode);
+    if (_mode == StudioMode.all &&
+        widget.draft.trim().characters.length <= 50) {
+      _commitAll(_query.text.trim());
+    } else {
+      _request = _initialRequest(_mode);
+    }
   }
 
   @override
@@ -158,13 +180,22 @@ class _StudioState extends State<_Studio> {
   }
 
   void _modeChanged(StudioMode mode) {
-    if (mode == _mode || !widget.active()) {
+    if (_sending || mode == _mode || !widget.active()) {
       return;
     }
     FocusScope.of(context).unfocus();
     setState(() {
       _mode = mode;
-      _request = _initialRequest(mode);
+      if (_submitted != null &&
+          _query.text.trim() == _submitted &&
+          (mode == StudioMode.all ||
+              mode == StudioMode.gif ||
+              mode == StudioMode.sticker)) {
+        if (_stickers == null) _commitAll(_submitted!);
+      } else {
+        _stickers = null;
+        _request = _initialRequest(mode);
+      }
     });
   }
 
@@ -172,7 +203,7 @@ class _StudioState extends State<_Studio> {
       mode != StudioMode.emoji && _query.text.trim().isNotEmpty
       ? null
       : switch (mode) {
-          StudioMode.text => null,
+          StudioMode.all || StudioMode.text => null,
           StudioMode.emoji => const GiphyContentRequest(
             mediaType: GiphyMediaType.emoji,
             requestType: GiphyContentRequestType.emoji,
@@ -188,15 +219,26 @@ class _StudioState extends State<_Studio> {
 
   void _submit() {
     final term = _query.text.trim();
-    if (term.isEmpty || term.characters.length > 50 || !widget.active()) {
+    if (_sending ||
+        term.isEmpty ||
+        term.characters.length > 50 ||
+        !widget.active()) {
       return;
     }
     FocusScope.of(context).unfocus();
+    if (_mode == StudioMode.all ||
+        widget.initialMode == StudioMode.all &&
+            (_mode == StudioMode.gif || _mode == StudioMode.sticker)) {
+      if (_submitted != term || _stickers == null) {
+        setState(() => _commitAll(term));
+      }
+      return;
+    }
     setState(
       () => _request = GiphyContentRequest(
         mediaType: switch (_mode) {
           StudioMode.text => GiphyMediaType.text,
-          StudioMode.gif => GiphyMediaType.gif,
+          StudioMode.all || StudioMode.gif => GiphyMediaType.gif,
           StudioMode.sticker => GiphyMediaType.sticker,
           StudioMode.emoji => GiphyMediaType.emoji,
         },
@@ -261,13 +303,13 @@ class _StudioState extends State<_Studio> {
 
   Future<void> _select(GiphyContentRequest request, StudioMedia media) async {
     if (!mounted ||
-        _preview ||
-        !identical(request, _request) ||
+        _sending ||
+        (!identical(request, _request) && !identical(request, _stickers)) ||
         !widget.active() ||
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    _preview = true;
+    _sending = true;
     final client = _client = widget.studio.client();
     final bytes = _load(client, media.url).timeout(
       const Duration(seconds: 15),
@@ -276,85 +318,30 @@ class _StudioState extends State<_Studio> {
         return null;
       },
     );
-    final result = await showModalBottomSheet<Uint8List>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              giphyAttribution(),
-              if (media.creator.isNotEmpty)
-                Text(
-                  '@${media.creator}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              FutureBuilder<Uint8List?>(
-                future: bytes,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: CircularProgressIndicator(),
-                    );
-                  }
-                  final data = snapshot.data;
-                  if (data == null) {
-                    return const Text('This GIF is unavailable.');
-                  }
-                  return Image(
-                    image: TransientGif(data),
-                    height: 200,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) =>
-                        const Text('This GIF is unavailable.'),
-                    frameBuilder: (context, child, frame, _) => Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        child,
-                        FilledButton.icon(
-                          key: const Key('studio-send'),
-                          icon: const Icon(Icons.send_rounded),
-                          label: Text(
-                            widget.replace
-                                ? 'Replace draft and send'
-                                : 'Send to chat',
-                          ),
-                          onPressed: frame == null
-                              ? null
-                              : () => Navigator.pop(context, data),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    client.close();
+    final result = await bytes;
     _client = null;
-    _preview = false;
-    if (mounted &&
-        result != null &&
-        widget.active() &&
-        identical(request, _request)) {
-      Navigator.pop<StudioResult>(context, (
-        bytes: result,
-        sticker: _mode != StudioMode.gif,
-      ));
+    if (!mounted ||
+        !widget.active() ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
     }
+    if (result == null) {
+      _sending = false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not load media. Try another result.'),
+        ),
+      );
+      return;
+    }
+    Navigator.pop<StudioResult>(context, (
+      bytes: result,
+      sticker: request.mediaType != GiphyMediaType.gif,
+    ));
   }
+
+  Widget _grid(GiphyContentRequest request) =>
+      widget.studio.grid(context, request, (media) => _select(request, media));
 
   @override
   Widget build(BuildContext context) {
@@ -400,13 +387,18 @@ class _StudioState extends State<_Studio> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      for (final mode in StudioMode.values)
+                      for (final mode in StudioMode.values.where(
+                        (m) =>
+                            m != StudioMode.all ||
+                            widget.initialMode == StudioMode.all,
+                      ))
                         Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
                             showCheckmark: false,
                             selected: mode == _mode,
                             label: Text(switch (mode) {
+                              StudioMode.all => 'All',
                               StudioMode.text => 'Animate text',
                               StudioMode.emoji => 'Emoji',
                               StudioMode.gif => 'GIFs',
@@ -473,7 +465,7 @@ class _StudioState extends State<_Studio> {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    'Search and animation requests go to GIPHY.',
+                    'GIPHY · Tap a result to send',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -490,10 +482,17 @@ class _StudioState extends State<_Studio> {
                             ),
                           ),
                         )
-                      : widget.studio.grid(
-                          context,
-                          request,
-                          (media) => _select(request, media),
+                      : _mode == StudioMode.all && _stickers != null
+                      ? Row(
+                          children: [
+                            Expanded(child: _grid(request)),
+                            Expanded(child: _grid(_stickers!)),
+                          ],
+                        )
+                      : _grid(
+                          _mode == StudioMode.sticker && _stickers != null
+                              ? _stickers!
+                              : request,
                         ),
                 ),
               ],
