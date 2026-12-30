@@ -92,35 +92,15 @@ Future<StudioResult?> openStudio(
   BuildContext context,
   String draft,
   bool Function() active,
-  bool replace,
-) async {
+  bool replace, {
+  StudioMode mode = StudioMode.text,
+  VoidCallback? onOtherSources,
+}) async {
   final studio = StudioScope.of(context);
   if (!studio.available) {
     return null;
   }
-  final consent = await showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      scrollable: true,
-      title: const Text('Open GIPHY?'),
-      content: const Text(
-        'GIPHY sees your IP address and collects searches and interactions for analytics, personalization and service operation. Its SDK may store media on this device. This applies even in encrypted chats. Your draft opens as an editable copy. Search or Animate sends the displayed text to GIPHY outside chat encryption. Switching tabs never sends your draft.',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Open GIPHY'),
-        ),
-      ],
-    ),
-  );
-  if (consent != true || !context.mounted || !active()) {
-    return null;
-  }
+  if (!context.mounted || !active()) return null;
   return Navigator.of(context).push<StudioResult>(
     MaterialPageRoute(
       builder: (_) => _Studio(
@@ -128,6 +108,8 @@ Future<StudioResult?> openStudio(
         draft: draft,
         active: active,
         replace: replace,
+        initialMode: mode,
+        onOtherSources: onOtherSources,
       ),
     ),
   );
@@ -139,11 +121,15 @@ class _Studio extends StatefulWidget {
     required this.draft,
     required this.active,
     required this.replace,
+    required this.initialMode,
+    this.onOtherSources,
   });
   final GiphyStudio studio;
   final String draft;
   final bool replace;
   final bool Function() active;
+  final StudioMode initialMode;
+  final VoidCallback? onOtherSources;
   @override
   State<_Studio> createState() => _StudioState();
 }
@@ -153,10 +139,16 @@ class _StudioState extends State<_Studio> {
     text: widget.draft.characters.take(50).toString(),
   );
   late final Future<void> _ready = widget.studio.initialize();
-  StudioMode _mode = StudioMode.text;
+  late StudioMode _mode = widget.initialMode;
   GiphyContentRequest? _request;
   http.Client? _client;
   bool _preview = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _request = _initialRequest(_mode);
+  }
 
   @override
   void dispose() {
@@ -172,7 +164,12 @@ class _StudioState extends State<_Studio> {
     FocusScope.of(context).unfocus();
     setState(() {
       _mode = mode;
-      _request = mode != StudioMode.emoji && _query.text.trim().isNotEmpty
+      _request = _initialRequest(mode);
+    });
+  }
+
+  GiphyContentRequest? _initialRequest(StudioMode mode) =>
+      mode != StudioMode.emoji && _query.text.trim().isNotEmpty
           ? null
           : switch (mode) {
               StudioMode.text => null,
@@ -188,8 +185,6 @@ class _StudioState extends State<_Studio> {
                 rating: GiphyRating.g,
               ),
             };
-    });
-  }
 
   void _submit() {
     final term = _query.text.trim();
@@ -369,6 +364,15 @@ class _StudioState extends State<_Studio> {
       appBar: AppBar(
         title: const Text('GIPHY Studio'),
         actions: [
+          if (widget.onOtherSources != null)
+            IconButton(
+              tooltip: 'Other media sources',
+              icon: const Icon(Icons.tune),
+              onPressed: () {
+                widget.onOtherSources!();
+                Navigator.pop(context);
+              },
+            ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Center(child: giphyAttribution()),
@@ -434,7 +438,7 @@ class _StudioState extends State<_Studio> {
                             suffixIcon: text
                                 ? null
                                 : IconButton(
-                                    tooltip: 'Share and search GIPHY',
+                                    tooltip: 'Search',
                                     icon: const Icon(Icons.search),
                                     onPressed: _submit,
                                   ),
@@ -457,13 +461,20 @@ class _StudioState extends State<_Studio> {
                                 ),
                               FilledButton.tonal(
                                 onPressed: _submit,
-                                child: const Text('Share with GIPHY & animate'),
+                                child: const Text('Animate'),
                               ),
                             ],
                           ),
                       ],
                     ),
                   ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'Search and animation requests go to GIPHY.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
                 Expanded(
                   child: request == null
                       ? Center(
@@ -471,8 +482,8 @@ class _StudioState extends State<_Studio> {
                             padding: const EdgeInsets.all(24),
                             child: Text(
                               text
-                                  ? 'Review the text before sharing it with GIPHY for animation.'
-                                  : 'Search sends the displayed text to GIPHY outside chat encryption.',
+                                  ? 'Enter text to animate.'
+                                  : 'Search GIFs or stickers.',
                               textAlign: TextAlign.center,
                             ),
                           ),

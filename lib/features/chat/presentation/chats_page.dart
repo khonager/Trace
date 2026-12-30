@@ -377,7 +377,9 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       case ComposerAction.localStickers:
         unawaited(_prioritizePicker(_browseLocalStickers));
       case ComposerAction.stickerSearch:
-        unawaited(_prioritizePicker(_showMediaSearch));
+        unawaited(
+          _prioritizePicker(() => _showMediaSearch(StudioMode.sticker)),
+        );
     }
   }
 
@@ -1252,7 +1254,11 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     });
   }
 
-  Future<void> _showStudio([String? query]) async {
+  Future<void> _showStudio([
+    String? query,
+    StudioMode mode = StudioMode.text,
+    VoidCallback? onOtherSources,
+  ]) async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final room = _conversations[_activeConversation].id;
@@ -1266,6 +1272,8 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       query ?? draft.text,
       active,
       _canReplaceDraft(room),
+      mode: mode,
+      onOtherSources: onOtherSources,
     );
     if (!active()) return;
     if (draft.selection.isValid) {
@@ -1317,11 +1325,25 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _showMediaSearch() async {
+  Future<void> _showMediaSearch([StudioMode mode = StudioMode.gif]) async {
     final client = widget.client;
     if (client == null || _attachmentBusy || _conversations.isEmpty) return;
     final roomId = _conversations[_activeConversation].id;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    final savedProvider = AppearanceScope.maybeOf(context)?.mediaProvider;
+    if (!_mediaSearch.isConfigured &&
+        StudioScope.of(context).available &&
+        savedProvider != 'klipy' &&
+        savedProvider != 'matrix') {
+      var otherSources = false;
+      await _showStudio(null, mode, () => otherSources = true);
+      if (!mounted ||
+          !otherSources ||
+          !_inRoom(roomId) ||
+          client != widget.client) {
+        return;
+      }
+    }
     final draft = _composerController.value;
     var changed = false;
     void trackEdits() {
@@ -1357,7 +1379,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         _composerController.selection = draft.selection;
       }
       if (studioQuery != null && !changed) {
-        await _showStudio(studioQuery);
+        await _showStudio(studioQuery, mode);
         return;
       }
       if (pick == null) return;
