@@ -1,0 +1,86 @@
+name: Confirm Trace 35.1 internal availability
+on:
+  push:
+    branches: [check/trace-internal-35-1]
+permissions:
+  contents: read
+jobs:
+  status:
+    if: github.repository == 'khonager/Trace' && github.event.before == 'dfa28fc5bebb65c1aee6091daf0b8fb1cd95fb78' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
+    steps:
+      - run: pipx install codemagic-cli-tools==0.73.0
+      - name: Link existing internal group to build 35.1
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          BUILD_NAME: '0.1.0'
+          BUILD_NUMBER: '35.1'
+        run: |
+          python="$(pipx environment --value PIPX_LOCAL_VENVS)/codemagic-cli-tools/bin/python"
+          "$python" - <<'PY'
+          
+          import os
+          import sys
+          import time
+          
+          import jwt
+          import requests
+          
+          
+          def fetch(path, *, data=None, **filters):
+              now = int(time.time())
+              token = jwt.encode(
+                  {"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 600,
+                   "aud": "appstoreconnect-v1"},
+                  os.environ["ASC_PRIVATE_KEY"], algorithm="ES256",
+                  headers={"kid": os.environ["ASC_KEY_ID"]},
+              )
+              response = requests.request("GET" if data is None else "POST",
+                  "https://api.appstoreconnect.apple.com/v1/" + path,
+                  headers={"Authorization": "Bearer " + token},
+                  params=filters, json=data, timeout=30, allow_redirects=False,
+              )
+              if data is not None or response.status_code != 200:
+                  print("Apple response", response.status_code)
+                  if data is not None and response.status_code == 204:
+                      return
+                  sys.exit("Review Apple response")
+              return response.json()["data"]
+          
+          
+          
+          apps = fetch("apps", **{"filter[bundleId]": "de.khonager.trace"})
+          if len(apps) != 1 or apps[0]["id"] != "6852564378":
+              sys.exit("Unexpected app")
+          def build(number):
+              items = fetch("builds", **{"filter[app]":"6852564378", "filter[preReleaseVersion.platform]":"IOS",
+                  "filter[preReleaseVersion.version]":"0.1.0","filter[version]":number})
+              if len(items) != 1 or items[0]["attributes"]["version"] != number or items[0]["attributes"]["expired"] or items[0]["attributes"]["processingState"] != "VALID":
+                  sys.exit("Build not uniquely valid")
+              return items[0]["id"]
+          def status(b):
+              state = fetch("builds/"+b+"/buildBetaDetail")["attributes"]["internalBuildState"]
+              groups = fetch("betaGroups", **{"filter[builds]":b,"limit":200})
+              if any(g["attributes"]["isInternalGroup"] is not True for g in groups):
+                  sys.exit("Unexpected group")
+              print("Internal state", state, "linked internal groups", len(groups), flush=True)
+              return state, [g["id"] for g in groups]
+          prior, groups = status(build("32.1"))
+          if prior != "IN_BETA_TESTING" or len(groups)!=1:
+              sys.exit("No unique previous internal group")
+          target = build("35.1")
+          state, linked = status(target)
+          if not linked and state=="READY_FOR_BETA_TESTING":
+              fetch("betaGroups/"+groups[0]+"/relationships/builds", data={"data":[{"type":"builds","id":target}]})
+          for _ in range(15):
+              state, linked = status(target)
+              if linked == groups and state=="IN_BETA_TESTING":
+                  print("Trace 0.1.0 (35.1) VALID and available to the same internal group as 32.1")
+                  break
+              time.sleep(10)
+          else:
+              sys.exit("Group not confirmed")
+          PY
