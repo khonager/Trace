@@ -176,6 +176,23 @@ void main() {
       expect(view.current.map((m) => m.sentByMe).toSet(), {true, false});
     },
   );
+  test('cached backup recovers more than one four-session batch', () async {
+    final c = _Recipient();
+    final room = c.room..membership = m.Membership.join;
+    room.events.clear();
+    for (var i = 0; i < 6; i++) {
+      final e = room.message('old$i');
+      e.content['session_id'] = 'session$i';
+      room.events.add(e);
+    }
+    final keys = c.encryption.keyManager..backup = true;
+    final adapter = MatrixDartClientAdapter(c);
+    addTearDown(adapter.close);
+    final view = await adapter.openTimeline(room.id);
+    await Future<void>.delayed(Duration.zero);
+    expect(keys.calls, List.filled(6, 'backup'));
+    expect(view.current.where((m) => m.isUndecryptable), isEmpty);
+  });
   for (final backup in [false, true]) {
     test(
       'invite then join, backup=$backup, key arrival refreshes both events once',

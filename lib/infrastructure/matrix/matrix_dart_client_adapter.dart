@@ -1812,9 +1812,20 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
         final cached = await _timeline.room.client.encryption!.keyManager
             .isCached();
         if (!_trusted) return;
-        if (_verifiedRetry || (cached && !_cached)) _keyAttempts.clear();
+        if (_verifiedRetry || (cached && !_cached)) {
+          _keyAttempts.clear();
+        }
         _verifiedRetry = false;
         _cached = cached;
+        if (cached && _keyAttempts.isNotEmpty) {
+          // Recovered sessions must not starve older visible history. Keep
+          // unresolved requests on the existing cooldown and concurrency cap.
+          final missing = _timeline.events
+              .where((e) => e.type == matrix.EventTypes.Encrypted)
+              .map((e) => e.content['session_id'])
+              .toSet();
+          _keyAttempts.removeWhere((session, _) => !missing.contains(session));
+        }
         await _recover(automatic: true);
       } while (_again && !_closed);
     } catch (_) {
