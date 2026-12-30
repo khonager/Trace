@@ -19,9 +19,9 @@ class _Original extends m.MatrixImageFile {
 }
 
 class SentImages {
-  SentImages(this.account);
+  SentImages(this.account, {SentStore? store}) : _store = store ?? SentStore();
   final String account;
-  final _store = SentStore();
+  final SentStore _store;
   final _pending = <(String, String), m.MatrixFile>{};
   bool _closed = false;
   int _revision = 0;
@@ -50,8 +50,9 @@ class SentImages {
           !_closed &&
           revision == _revision) {
         final encrypted = upload.ciphertext;
-        if (encrypted != null)
+        if (encrypted != null) {
           unawaited(_store.put(account, room.id, id, encrypted));
+        }
       }
       return id;
     } finally {
@@ -92,10 +93,28 @@ class SentImages {
         if (bytes != null && own()) {
           try {
             // Keep SDK integrity checks and never retain decryption material.
-            final file = await event.downloadAndDecryptAttachment(
-              downloadCallback: (_) async => bytes,
-            );
-            if (own()) return file;
+            // Avoid the download URL resolver's server-version lookup offline.
+            final descriptor = event.content['file'] as Map;
+            final key = descriptor['key'] as Map;
+            if (descriptor['v'] == 'v2' &&
+                key['alg'] == 'A256CTR' &&
+                (key['key_ops'] as List).contains('decrypt')) {
+              final clear = await room.client.nativeImplementations.decryptFile(
+                m.EncryptedFile(
+                  data: bytes,
+                  k: key['k'] as String,
+                  iv: descriptor['iv'] as String,
+                  sha256: (descriptor['hashes'] as Map)['sha256'] as String,
+                ),
+              );
+              if (clear != null && own())
+                return m.MatrixFile(
+                  bytes: clear,
+                  name: event.content['filename'] as String? ?? event.body,
+                  mimeType: event.attachmentMimetype,
+                );
+            }
+            remove(room.id, event.eventId);
           } on Object {
             remove(room.id, event.eventId);
           }

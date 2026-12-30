@@ -53,8 +53,9 @@ class SentStore {
   ) async {
     if (ciphertext.isEmpty ||
         ciphertext.length > maxFile ||
-        ciphertext.length > limit)
+        ciphertext.length > limit) {
       return;
+    }
     await _run<void>(account, (dir, owner) async {
       await dir.create(recursive: true);
       final f = await _file(dir, owner, room, event);
@@ -107,8 +108,9 @@ class SentStore {
     await _run<void>(account, (dir, owner) async {
       await for (final f in dir.list(followLinks: false)) {
         final name = f.uri.pathSegments.last;
-        if (f is File && name.startsWith('$owner-') && _entry.hasMatch(name))
+        if (f is File && name.startsWith('$owner-') && _entry.hasMatch(name)) {
           await f.delete();
+        }
       }
     });
   }
