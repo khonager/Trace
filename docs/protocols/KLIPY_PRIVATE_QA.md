@@ -3,7 +3,7 @@
 GIPHY remains the normal default. The standalone tool is independent of
 Matrix and cannot send, upload, share, read drafts or connect to a room.
 Public CI runs synthetic fixtures only. No release workflow consumes these
-names. Reserve TRACE_KLIPY_ANDROID_TEST_KEY and TRACE_KLIPY_IOS_TEST_KEY
+names. Reserve TRACE_KLIPY_TEST_ANDROID_KEY and TRACE_KLIPY_TEST_IOS_KEY
 for the matching non-monetized testing apps in a private QA environment.
 
 After authorization, on a trusted private developer machine create a

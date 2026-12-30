@@ -25,8 +25,8 @@ void main() {
     defaultTargetPlatform,
     debug: kDebugMode,
     web: kIsWeb,
-    android: const String.fromEnvironment('TRACE_KLIPY_ANDROID_TEST_KEY'),
-    ios: const String.fromEnvironment('TRACE_KLIPY_IOS_TEST_KEY'),
+    android: const String.fromEnvironment('TRACE_KLIPY_TEST_ANDROID_KEY'),
+    ios: const String.fromEnvironment('TRACE_KLIPY_TEST_IOS_KEY'),
   );
   runApp(
     MaterialApp(
