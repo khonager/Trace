@@ -78,7 +78,7 @@ jobs:
             @override late final Map<String,m.DeviceKeysList> userDeviceKeys={peer:m.DeviceKeysList(peer,this)..outdated=false..deviceKeys={key.deviceId:key}};
             @override final onToDeviceEvent=CachedStreamController<m.ToDeviceEvent>();
             @override final onSync=CachedStreamController<m.SyncUpdate>();
-            @override Future<m.TurnServerCredentials> getTurnServer()async=>m.TurnServerCredentials(username:'fixture',password:'disposable',ttl:600,uris:[Uri.parse('turn:10.0.2.2:3478?transport=udp')]);
+            @override Future<m.TurnServerCredentials> getTurnServer()async=>m.TurnServerCredentials(username:'fixture',password:'disposable',ttl:600,uris:[Uri.parse('turn:127.0.0.1:3478?transport=tcp')]);
             int signals=0;
             @override Future<void> sendToDeviceEncrypted(List<m.DeviceKeys> keys,String type,Map<String,dynamic> message,{String? messageId,bool onlyVerified=false}) async{
               if(!onlyVerified||keys.single!=key||message.containsKey('text')||type!=MatrixDraftLink.signal)throw StateError('invalid signal');
@@ -108,7 +108,7 @@ jobs:
               a.online=false;denied();a.online=true;
               final x=prepare(a),y=prepare(b);
               phase='negotiation';
-              await Future.wait([x.open(host:false),y.open(host:true)]);
+              await Future.wait([x.open(host:false),y.open(host:true)],eagerError:true);
               phase='consent';
               final left=LiveDraft(x),right=LiveDraft(y);
               left.share(true);left.watch(true);right.share(true);right.watch(true);
@@ -128,6 +128,8 @@ jobs:
             }catch(e){debugPrint('LIVE_QA_FAIL $phase ${e.runtimeType} ${a.signals} ${b.signals}');}
           }
           EOF
+          file=lib/infrastructure/matrix/matrix_live_draft.dart
+          sed -i -e '/final turn = await/i\    print("LIVE_STAGE relay");' -e '/final pc = await/i\    print("LIVE_STAGE connecting");' -e '/final channel = await/i\    print("LIVE_STAGE channel");' -e '/await pc.setLocalDescription/i\    print("LIVE_STAGE local");' -e '/await complete.future/i\    print("LIVE_STAGE gathering");' -e '/final remote = _current/i\    print("LIVE_STAGE candidates ${sdp?.contains(" typ relay")} safe ${sdp!=null && _safe(sdp)}");' -e '/await _ready.future/i\    print("LIVE_STAGE waiting");' "$file"
           flutter build apk --debug --target-platform android-x64 -t lib/live_fixture.dart
       - name: Isolated relay for two peers on the same disposable emulator
         run: |
@@ -135,16 +137,19 @@ jobs:
           sudo systemctl mask coturn.service
           sudo apt-get install -y -qq coturn
           sudo ip addr add 192.0.2.12/32 dev lo
-          turnserver -n --no-cli --no-tls --no-dtls --no-tcp --no-multicast-peers --listening-ip=127.0.0.1 --relay-ip=192.0.2.12 --denied-peer-ip=0.0.0.0-255.255.255.255 --allowed-peer-ip=192.0.2.12 --realm=example.org --lt-cred-mech --user=fixture:disposable --pidfile=/tmp/fixture.pid >/tmp/fixture.log 2>&1 &
-          sleep 2
-          kill -0 $!
           cat >/tmp/test-live <<'EOF'
           set -eu
+          turnserver -n --no-cli --no-tls --no-dtls --no-multicast-peers --listening-ip=127.0.0.1 --relay-ip=192.0.2.12 --denied-peer-ip=0.0.0.0-255.255.255.255 --allowed-peer-ip=192.0.2.12 --realm=example.org --lt-cred-mech --user=fixture:disposable --pidfile=/tmp/fixture.pid </dev/null >/tmp/fixture.log 2>&1 &
+          relay=$!
+          trap 'kill "$relay" 2>/dev/null || true' EXIT
+          sleep 2
+          kill -0 "$relay"
+          adb reverse tcp:3478 tcp:3478
           adb install -g build/app/outputs/flutter-apk/app-debug.apk
           adb shell am start -W -n chat.trace.client/.MainActivity
           for n in {1..85}; do
             marker=$(adb logcat -d -s flutter:I | grep -E 'LIVE_QA_(FAIL|PASS)' || true)
-            if [ -n "$marker" ]; then echo "$marker"; grep -q LIVE_QA_PASS <<<"$marker"; exit; fi
+            if [ -n "$marker" ]; then adb logcat -d -s flutter:I | grep LIVE_STAGE || true; echo "$marker"; grep -q LIVE_QA_PASS <<<"$marker"; exit; fi
             sleep 1
           done
           exit 1
