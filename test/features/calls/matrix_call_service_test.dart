@@ -73,10 +73,11 @@ void main() {
     await tester.pump(const Duration(seconds: 44));
     expect(service.current?.canAnswer, true);
     await tester.pump(const Duration(seconds: 2));
+    await tester.idle();
+    expect(session.declines, 1);
     expect(service.current, isNull);
     expect(service.error, contains('No answer'));
     expect(devices.opens, 0);
-    expect(session.declines, 1);
     await service.close();
   });
   test('incoming Matrix preparation never opens the microphone', () async {

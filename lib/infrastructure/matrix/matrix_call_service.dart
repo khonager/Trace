@@ -90,15 +90,18 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
       roomId: session.room.id,
       incoming: session.direction == matrix.CallDirection.kIncoming,
       muted: session.isMicrophoneMuted,
-      phase: switch (session.state) {
-        matrix.CallState.kRinging ||
-        matrix.CallState.kInviteSent => CallPhase.ringing,
-        matrix.CallState.kConnected => CallPhase.connected,
-        matrix.CallState.kEnding || matrix.CallState.kEnded => CallPhase.ending,
-        matrix.CallState.kConnecting ||
-        matrix.CallState.kCreateAnswer => CallPhase.connecting,
-        _ => CallPhase.preparing,
-      },
+      phase: _ending != null
+          ? CallPhase.ending
+          : switch (session.state) {
+              matrix.CallState.kRinging ||
+              matrix.CallState.kInviteSent => CallPhase.ringing,
+              matrix.CallState.kConnected => CallPhase.connected,
+              matrix.CallState.kEnding ||
+              matrix.CallState.kEnded => CallPhase.ending,
+              matrix.CallState.kConnecting ||
+              matrix.CallState.kCreateAnswer => CallPhase.connecting,
+              _ => CallPhase.preparing,
+            },
     );
   }
 
@@ -162,7 +165,9 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
         userId: room.directUserId,
       );
       if (generation != _generation || !_allowed(room.id)) {
-        await session.hangup(reason: matrix.CallErrorCode.userHangup);
+        await session
+            .hangup(reason: matrix.CallErrorCode.userHangup)
+            .timeout(const Duration(seconds: 5));
       }
     } catch (_) {
       if (generation == _generation && !_closed) {
@@ -231,8 +236,9 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   Future<void> end() async {
     _generation++;
     _pending = null;
+    final ending = _endSession();
     _publish();
-    await _endSession();
+    await ending;
     _publish();
   }
 
@@ -247,7 +253,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     try {
       if (session.state == matrix.CallState.kRinging &&
           session.direction == matrix.CallDirection.kIncoming) {
-        await session.reject();
+        await session.reject().timeout(const Duration(seconds: 5));
       } else if (session.state != matrix.CallState.kEnded &&
           session.state != matrix.CallState.kEnding) {
         await session.hangup(reason: matrix.CallErrorCode.userHangup);
@@ -365,7 +371,8 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     if (identical(_session, session)) {
       _session = null;
       _pending = null;
-      if (session.hangupReason != matrix.CallErrorCode.userHangup &&
+      if (_error == null &&
+          session.hangupReason != matrix.CallErrorCode.userHangup &&
           session.hangupReason != matrix.CallErrorCode.answeredElsewhere) {
         _error = switch (session.hangupReason) {
           matrix.CallErrorCode.inviteTimeout =>
