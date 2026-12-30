@@ -17,9 +17,11 @@ fn install(c:&Client,server:String,dir:std::path::PathBuf,cipher:XChaCha20Poly13
 }
 use matrix_sdk::{authentication::{AuthSession,oauth::{OAuthSession,registration::ClientMetadata}},ruma::serde::Raw,reqwest::Url};
 const API:&str="https://matrix-client.matrix.org";
+// Native OAuth private-use scheme: reverse-DNS of the registered client URI, no authority.
+const CALLBACK:&str="com.github.khonager.trace:/login";
 static PENDING:Mutex<Option<(Client,String,std::time::Instant,std::path::PathBuf)>>=Mutex::new(None);
 fn callback(raw:&str,state:&str)->Result<Url>{
- if raw.split('?').next()!=Some("trace://login") || raw.len()>8192{return Err("callback".into())}
+ if raw.split('?').next()!=Some(CALLBACK) || raw.len()>8192{return Err("callback".into())}
  let u=Url::parse(raw)?;
  let values=|key:&str|u.query_pairs().filter(|(k,_)|k==key).map(|(_,v)|v.into_owned()).collect::<Vec<_>>();
  let code=values("code");let iss=values("iss");
@@ -42,12 +44,14 @@ async fn sync(c:&Client)->Result<()>{
  for _ in 0..2{ c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await?; }
  Ok(())
 }
+thread_local! {static STAGE:std::cell::Cell<&'static str>=const{std::cell::Cell::new("native")};}
+fn stage(name:&'static str){STAGE.with(|s|s.set(name))}
 async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let op=req["op"].as_str().ok_or("operation")?;
  if op=="cancel"{PENDING.lock().unwrap().take();return Ok(json!(true))}
  if op=="close"{PENDING.lock().unwrap().take();slot.take();return Ok(json!(true))}
  if matches!(op,"open"|"resume"|"begin"|"finish") && slot.is_none(){
- let root=std::path::PathBuf::from(req["root"].as_str().ok_or("storage")?);
+ stage("storage");let root=std::path::PathBuf::from(req["root"].as_str().ok_or("storage")?);
  if !root.is_absolute(){return Err("storage".into())}
  let dir=root.join("trace-rust-v3");
  let file=dir.join("auth.v1");
@@ -81,11 +85,11 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let (client,state,start,path)=PENDING.lock().unwrap().take().ok_or("expired")?;
  if server!=API||path!=dir||start.elapsed().as_secs()>300{return Err("expired".into())}
  let u=callback(req["callback"].as_str().ok_or("callback")?,&state)?;
- client.oauth().finish_login(u.into()).await?;
+ stage("exchange");client.oauth().finish_login(u.into()).await?;
  client
  }else{
  PENDING.lock().unwrap().take();
- let c=Client::builder().handle_refresh_tokens().homeserver_url(&server).sqlite_store(&dir,Some(db))
+ stage("client");let c=Client::builder().handle_refresh_tokens().homeserver_url(&server).sqlite_store(&dir,Some(db))
  .with_encryption_settings(EncryptionSettings{auto_enable_cross_signing:false,auto_enable_backups:false,..Default::default()}).build().await?;
  if let Some((session,identity))=restore{
  c.restore_session(session).await?;
@@ -93,25 +97,25 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }else{
  if op=="begin"{
  if server!=API{return Err("origin".into())}
- let issuer=c.oauth().server_metadata().await?;if issuer.registration_endpoint.as_ref().map(|url|url.origin().ascii_serialization()).as_deref()!=Some("https://account.matrix.org")||issuer.issuer.as_str()!="https://account.matrix.org/"||issuer.authorization_endpoint.origin().ascii_serialization()!="https://account.matrix.org"||issuer.token_endpoint.origin().ascii_serialization()!="https://account.matrix.org"{return Err("issuer".into())}
- let meta:Raw<ClientMetadata>=serde_json::from_value(json!({"application_type":"native","client_name":"Trace","client_uri":"https://github.com/khonager/Trace","redirect_uris":["trace://login"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}))?;
- let a=c.oauth().login(Url::parse("trace://login")?,None,Some(meta.into()),None).build().await?;
- if a.url.origin().ascii_serialization()!="https://account.matrix.org"||!a.url.query_pairs().any(|(k,v)|k=="code_challenge_method"&&v=="S256"){return Err("issuer".into())}
+ stage("discovery");let issuer=c.oauth().server_metadata().await?;stage("issuer");if issuer.registration_endpoint.as_ref().map(|url|url.origin().ascii_serialization()).as_deref()!=Some("https://account.matrix.org")||issuer.issuer.as_str()!="https://account.matrix.org/"||issuer.authorization_endpoint.origin().ascii_serialization()!="https://account.matrix.org"||issuer.token_endpoint.origin().ascii_serialization()!="https://account.matrix.org"{return Err("issuer".into())}
+ stage("registration");let meta:Raw<ClientMetadata>=serde_json::from_value(json!({"application_type":"native","client_name":"Trace","client_uri":"https://github.com/khonager/Trace","redirect_uris":[CALLBACK],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}))?;
+ let a=c.oauth().login(Url::parse(CALLBACK)?,None,Some(meta.into()),None).build().await?;
+ stage("authorize");if a.url.origin().ascii_serialization()!="https://account.matrix.org"||!a.url.query_pairs().any(|(k,v)|k=="code_challenge_method"&&v=="S256"){return Err("issuer".into())}
  let url=a.url.to_string();
  *PENDING.lock().unwrap()=Some((c,a.state.secret().to_owned(),std::time::Instant::now(),dir));
  return Ok(json!(url))
  }
- c.matrix_auth().login_username(req["user"].as_str().ok_or("user")?,req["password"].as_str().ok_or("password")?).send().await?;
+ stage("password");if server==API{return Err("Matrix.org requires browser sign-in".into())}c.matrix_auth().login_username(req["user"].as_str().ok_or("user")?,req["password"].as_str().ok_or("password")?).send().await?;
  }
  c};
  let identity=c.encryption().ed25519_key().await.ok_or("identity")?;
  if server==API{install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
- let owner=c.whoami().await?;
+ stage("identity");let owner=c.whoami().await?;
  if Some(owner.user_id.as_ref())!=c.user_id()||owner.device_id.as_deref()!=c.device_id(){return Err("mismatch".into())}
- c.encryption().wait_for_e2ee_initialization_tasks().await;
+ stage("sync");c.encryption().wait_for_e2ee_initialization_tasks().await;
  sync(&c).await?;
  if op=="open"||op=="finish"{
- persist(&c,&server,&dir,&cipher,&identity)?;
+ stage("save");persist(&c,&server,&dir,&cipher,&identity)?;
  }
  let id=c.user_id().ok_or("identity")?.to_string();
  *slot=Some(Session{client:c,room:None});
@@ -179,9 +183,13 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
 pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let bytes=unsafe{CStr::from_ptr(p)}.to_bytes().to_vec();
  let output=std::thread::Builder::new().stack_size(16*1024*1024).spawn(move||std::panic::catch_unwind(||->Result<Value>{
- let request=serde_json::from_slice(&bytes)?;
+ let request:Value=serde_json::from_slice(&bytes)?;
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
- RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(handle(&mut slot,request))
+ let auth=matches!(request["op"].as_str(),Some("begin"|"open"));
+ RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
+ let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":"timeout"}))}}else{handle(&mut slot,request).await};
+ Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
+ })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
  CString::new(output.to_string()).unwrap().into_raw()
 }
@@ -199,8 +207,8 @@ mod verifier {
 }
 
 #[test]fn callback_checks(){
- assert!(callback("trace://login?code=c&state=s","s").is_ok());
- for v in ["https://login?code=c&state=s","trace://other?code=c&state=s","trace://login?code=c&state=x","trace://login?code=c&state=s&state=s","trace://login?code=c&state=s&iss=bad","trace://login?code=c&state=s#error","trace://login?code=c&code=y&state=s"]{assert!(callback(v,"s").is_err())}
+ assert!(callback("com.github.khonager.trace:/login?code=c&state=s","s").is_ok());
+ for v in ["https://login?code=c&state=s","trace://login?code=c&state=s","com.github.khonager.trace://login?code=c&state=s","com.github.khonager.trace:/other?code=c&state=s","com.github.khonager.trace:/login?code=c&state=x","com.github.khonager.trace:/login?code=c&state=s&state=s","com.github.khonager.trace:/login?code=c&state=s&iss=bad","com.github.khonager.trace:/login?code=c&state=s#error","com.github.khonager.trace:/login?code=c&code=y&state=s"]{assert!(callback(v,"s").is_err())}
 }
 #[test]
 fn sdk_pkce(){
@@ -220,11 +228,11 @@ fn sdk_pkce(){
  tokio::runtime::Runtime::new().unwrap().block_on(async{
  let c=Client::builder().handle_refresh_tokens().homeserver_url(&origin).build().await.unwrap();
  let oauth=c.oauth();oauth.restore_registered_client(serde_json::from_value(json!("synthetic")).unwrap());
- let a=oauth.login(Url::parse("trace://login").unwrap(),Some("SYNTH".into()),None,None).build().await.unwrap();
- for (key,value) in [("code_challenge_method","S256"),("redirect_uri","trace://login"),("state",a.state.secret().as_str())]{assert!(a.url.query_pairs().any(|(k,v)|k==key&&v==value));}
+ let a=oauth.login(Url::parse(CALLBACK).unwrap(),Some("SYNTH".into()),None,None).build().await.unwrap();
+ for (key,value) in [("code_challenge_method","S256"),("redirect_uri",CALLBACK),("state",a.state.secret().as_str())]{assert!(a.url.query_pairs().any(|(k,v)|k==key&&v==value));}
  assert!(a.url.query_pairs().any(|(k,v)|k=="code_challenge"&&v.len()==43));
- assert!(oauth.finish_login(Url::parse("trace://login?state=wrong&code=fake").unwrap().into()).await.is_err());
- let redirect=Url::parse_with_params("trace://login",[("code","mock"),("state",a.state.secret().as_str())]).unwrap();
+ assert!(oauth.finish_login(Url::parse("com.github.khonager.trace:/login?state=wrong&code=fake").unwrap().into()).await.is_err());
+ let redirect=Url::parse_with_params(CALLBACK,[("code","mock"),("state",a.state.secret().as_str())]).unwrap();
  oauth.finish_login(redirect.clone().into()).await.unwrap();
  assert!(oauth.finish_login(redirect.into()).await.is_err());
  let dir=std::env::temp_dir().join(format!("trace-exchange-{}",std::process::id()));

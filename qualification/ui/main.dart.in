@@ -71,9 +71,13 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     });
     try {
       await task();
+    } on SignInFailure catch (failure) {
+      error = failure.label;
+    } on TimeoutException {
+      error = 'Sign-in timed out. Try again.';
     } catch (_) {
       error = page == 'login'
-          ? 'Sign-in incomplete. Retry using your trusted server.'
+          ? loginError
           : 'Could not finish. Check your connection and device verification.';
     } finally {
       if (mounted) {
@@ -84,18 +88,24 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  String loginError = 'Check the server and username.';
   bool hosted = true;
   Completer<Uri>? pending;
   Future<void> browser() async {
+    loginError = 'Secure storage unavailable. Unlock your phone and retry.';
     if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
     }
+    loginError = 'Could not start native sign-in.';
     final url = await sdk.begin();
+    loginError = 'Could not open Android browser.';
     final response = Completer<Uri>();
     pending = response;
     final sub = AppLinks().uriLinkStream.listen((uri) {
-      if (uri.scheme == 'trace' &&
-          uri.host == 'login' &&
+      if (uri.scheme == 'com.github.khonager.trace' &&
+          !uri.hasAuthority &&
+          uri.path == '/login' &&
+          !uri.hasFragment &&
           !response.isCompleted) {
         response.complete(uri);
       }
@@ -105,9 +115,13 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
         throw StateError('browser');
       }
+      loginError = 'Browser return failed. Retry sign-in.';
       final redirect = await response.future.timeout(
         const Duration(minutes: 5),
       );
+      if (!redirect.hasScheme || redirect.queryParameters['error'] == 'access_denied') {
+        throw SignInFailure('Sign-in cancelled.');
+      }
       await sdk.finish(redirect);
       page = 'rooms';
       await list();
@@ -119,6 +133,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> login() async {
+    loginError = 'Check the server and username.';
     final host = server.text.trim();
     final uri = Uri.parse(
       host == 'matrix.org'
@@ -127,15 +142,30 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           ? host
           : 'https://$host',
     );
+    // Matrix.org has delegated OAuth; do not send its password to legacy login.
+    if (uri.scheme == 'https' &&
+        (uri.host == 'matrix.org' || uri.host == 'matrix-client.matrix.org') &&
+        uri.userInfo.isEmpty &&
+        (uri.path.isEmpty || uri.path == '/') &&
+        !uri.hasQuery &&
+        !uri.hasFragment &&
+        (!uri.hasPort || uri.port == 443)) {
+      password.clear();
+      setState(() => hosted = true);
+      await browser();
+      return;
+    }
     if (uri.scheme != 'https' ||
         uri.host.isEmpty ||
         user.text.trim().isEmpty ||
         password.text.isEmpty) {
       throw FormatException();
     }
+    loginError = 'Secure storage unavailable. Unlock your phone and retry.';
     if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
     }
+    loginError = 'Could not start native sign-in.';
     final pw = password.text;
     password.clear();
     await sdk.login(
