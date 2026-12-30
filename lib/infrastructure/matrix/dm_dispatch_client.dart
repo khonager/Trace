@@ -36,13 +36,15 @@ class DmDispatchClient extends m.Client {
     if (known != null &&
         known.length == targets.length &&
         known.containsAll(targets) &&
-        manager.getOutboundGroupSession(room.id)?.isValid == true)
+        manager.getOutboundGroupSession(room.id)?.isValid == true) {
       return;
+    }
     _confirmed.remove(room.id);
     try {
       await manager.createOutboundGroupSession(room.id);
-      if (_confirmed[room.id]?.containsAll(targets) != true)
+      if (_confirmed[room.id]?.containsAll(targets) != true) {
         throw _Incomplete();
+      }
     } catch (_) {
       _confirmed.remove(room.id);
       throw Exception(
@@ -122,13 +124,15 @@ class DmDispatchClient extends m.Client {
     Envelopes messages,
   ) async {
     final check = Zone.current[_dispatch];
-    if (check is! _Check || check.tx != txnId)
+    if (check is! _Check || check.tx != txnId) {
       return super.sendToDevice(eventType, txnId, messages);
+    }
     for (var attempt = 0; ; attempt++) {
       if (eventType != m.EventTypes.Encrypted ||
           !encryptionEnabled ||
-          check.room.membership != m.Membership.join)
+          check.room.membership != m.Membership.join) {
         throw _Incomplete();
+      }
       for (final (user, id, curve) in check.targets) {
         final current = userDeviceKeys[user]?.deviceKeys[id];
         final envelope = messages[user]?[id];
@@ -141,8 +145,9 @@ class DmDispatchClient extends m.Client {
             envelope?['algorithm'] != 'm.olm.v1.curve25519-aes-sha2' ||
             entry is! Map ||
             entry['body'] is! String ||
-            (entry['body'] as String).isEmpty)
+            (entry['body'] as String).isEmpty) {
           throw _Incomplete();
+        }
       }
       try {
         await submitEncrypted(eventType, txnId, messages);
@@ -150,8 +155,9 @@ class DmDispatchClient extends m.Client {
         return;
       } catch (e) {
         if (attempt != 0 ||
-            (e is! http.ClientException && e is! TimeoutException))
+            (e is! http.ClientException && e is! TimeoutException)) {
           rethrow;
+        }
         // Same ciphertext and txn ID, including when the SDK queued a retry.
         await Future<void>.delayed(const Duration(milliseconds: 500));
       }
