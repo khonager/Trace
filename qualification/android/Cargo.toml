@@ -1,0 +1,16 @@
+[package]
+name="trace_sandbox"
+version="0.1.0"
+edition="2024"
+[dependencies]
+chacha20poly1305="=0.11.0"
+matrix-sdk={version="=0.21.0",default-features=false,features=["e2e-encryption","bundled-sqlite","rustls-aws-lc-rs"]}
+tokio={version="1",features=["full"]}
+serde_json="1"
+
+[lib]
+crate-type=["cdylib"]
+
+[target.'cfg(target_os="android")'.dependencies]
+jni="=0.22.5"
+rustls-platform-verifier="=0.7.1"

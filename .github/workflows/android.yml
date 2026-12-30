@@ -82,6 +82,11 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Prepare qualified Android dependencies
+        if: github.ref == 'refs/heads/unstable'
+        run: |
+          sed -i '/^dependencies:$/a\  ffi: ^2.1.4' pubspec.yaml
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -133,7 +138,27 @@ jobs:
             echo "release_name=$RELEASE_NAME"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Compile qualified encrypted client
+        if: github.ref == 'refs/heads/unstable'
+        working-directory: qualification/android
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            curl -fsSL https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+            echo "a7b54a5de87fecd125a17d54f73c446199e72a64  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+            export ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r28c"
+          fi
+          bash build.sh aarch64-linux-android x86_64-linux-android
+          python3 verify.py
+          cd ..
+          TRACE_UI="$GITHUB_WORKSPACE" bash stage.sh
+
       - name: Prepare build-time configuration
+        if: github.ref != 'refs/heads/unstable'
         env:
           TRACE_MEDIA_SEARCH_ENDPOINT: ${{ vars.TRACE_MEDIA_SEARCH_ENDPOINT }}
           TRACE_GIPHY_ANDROID_MANUAL_API_KEY: ${{ secrets.TRACE_GIPHY_ANDROID_MANUAL_API_KEY }}
@@ -188,7 +213,47 @@ jobs:
           } > android/key.properties
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
+      - name: Build signed Rust Development APK
+        if: github.ref == 'refs/heads/unstable'
+        run: |
+          set -euo pipefail
+          test "${{ steps.signing.outputs.signed }}" = true
+          flutter build apk --release --target-platform android-arm64,android-x64 --no-pub -t lib/rust_beta/main.dart \
+            --build-name="${{ steps.metadata.outputs.build_name }}" --build-number="$GITHUB_RUN_NUMBER"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          old="$RUNNER_TEMP/previous.apk"
+          curl -fsSL https://github.com/khonager/Trace/releases/download/dev-latest/Trace-unstable-android.apk -o "$old"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          cert() {
+            "$signer" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}'
+          }
+          before=$(cert "$old")
+          after=$(cert "$apk")
+          test -n "$before" && test "$before" = "$after" || exit 1
+          for package in "$old" "$apk"; do
+            test "$(apkanalyzer manifest application-id "$package")" = chat.trace.client
+          done
+          previous=$(apkanalyzer manifest version-code "$old")
+          test "$previous" -ge 106
+          if [ "$previous" = 106 ]; then
+            echo "4da8b49196d3cf557857e90514d765586414c11c30d945a0c79175d32d737a73  $old" | sha256sum -c -
+          fi
+          test "$(apkanalyzer manifest version-code "$apk")" = "$GITHUB_RUN_NUMBER"
+          test "$GITHUB_RUN_NUMBER" -gt "$previous"
+          echo "Same signer and app ID. Version code $previous -> $GITHUB_RUN_NUMBER"
+          for arch in arm64-v8a x86_64; do
+            unzip -p "$apk" "lib/$arch/libtrace_sandbox.so" > "$RUNNER_TEMP/$arch.so"
+            readelf -Ws "$RUNNER_TEMP/$arch.so" > "$RUNNER_TEMP/$arch.exports"
+            for symbol in trace_call trace_release Java_chat_trace_client_TraceRustProbe_initialize; do
+              grep -w "$symbol" "$RUNNER_TEMP/$arch.exports"
+            done
+            readelf -lW "$RUNNER_TEMP/$arch.so" | python3 -c 'import sys; a=[int(x.split()[-1],16) for x in sys.stdin if x.strip().startswith("LOAD ")]; assert a and min(a)>=16384'
+          done
+          sha256sum "$apk"
+          stat -c %s "$apk"
+
       - name: Build release APK
+        if: github.ref != 'refs/heads/unstable'
         run: |
           flutter build apk --release \
             --build-name="${{ steps.metadata.outputs.build_name }}" \
@@ -245,7 +310,7 @@ jobs:
 
             Version: `${{ needs.build.outputs.build_name }}`
 
-            This build may contain incomplete features and breaking changes.
+            Limited Rust Android beta for existing encrypted rooms and text. Sign in to a separate session. Chat requires verified recovery and backup. Keep your existing recovery key and trusted device. Earlier app data remains separate. Calls, media sending, live typing and push are unavailable. Android browser login and secure storage need device testing.
             In Obtainium, enable **Include prereleases** for this repository.
           files: release/${{ needs.build.outputs.artifact_name }}
           prerelease: true
