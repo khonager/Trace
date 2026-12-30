@@ -22,7 +22,7 @@ void main() {
     await tester.pumpWidget(const TraceApp());
     await tester.pumpAndSettle();
     expect(mode(), ThemeMode.system);
-    await tester.tap(find.text('Settings').last);
+    await tester.tap(find.byIcon(Icons.settings_outlined).last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Appearance'));
     await tester.pumpAndSettle();

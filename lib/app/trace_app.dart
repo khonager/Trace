@@ -20,19 +20,20 @@ void runTraceApp(MatrixSessionController controller) {
 }
 
 ThemeData _darkTheme() => ThemeData(
-  colorScheme: ColorScheme.fromSeed(
-    seedColor: const Color(0xFF889EAE),
-    brightness: Brightness.dark,
-  ).copyWith(
-    primary: const Color(0xFFD1E6F8),
-    onPrimary: const Color(0xFF102331),
-    surface: const Color(0xFF191C20),
-    onSurface: const Color(0xFFF1F3F6),
-    surfaceContainer: const Color(0xFF24282D),
-    surfaceContainerHigh: const Color(0xFF333A42),
-    secondaryContainer: const Color(0xFF314D62),
-    onSecondaryContainer: const Color(0xFFE5F3FF),
-  ),
+  colorScheme:
+      ColorScheme.fromSeed(
+        seedColor: const Color(0xFF889EAE),
+        brightness: Brightness.dark,
+      ).copyWith(
+        primary: const Color(0xFFD1E6F8),
+        onPrimary: const Color(0xFF102331),
+        surface: const Color(0xFF191C20),
+        onSurface: const Color(0xFFF1F3F6),
+        surfaceContainer: const Color(0xFF24282D),
+        surfaceContainerHigh: const Color(0xFF333A42),
+        secondaryContainer: const Color(0xFF314D62),
+        onSecondaryContainer: const Color(0xFFE5F3FF),
+      ),
   scaffoldBackgroundColor: const Color(0xFF111417),
   useMaterial3: true,
 );
