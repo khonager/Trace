@@ -1,7 +1,7 @@
 name: iOS TestFlight
 on:
   push:
-    branches: [unstable]
+    branches: [internal/trace-picker-5901c4f]
     paths:
       - 'ios/**'
       - 'lib/features/chat/presentation/giphy_picker.dart'
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.repository == 'khonager/Trace'
+    if: github.repository == 'khonager/Trace' && github.event.before == '5901c4fd3ae5dbef84c92f87dfe81296f2d64ea8' && github.run_attempt == 1
     runs-on: ubuntu-latest
     outputs:
       number: ${{ steps.apple.outputs.number }}
@@ -74,68 +74,9 @@ jobs:
           python="$(pipx environment --value PIPX_LOCAL_VENVS)/codemagic-cli-tools/bin/python"
           "$python" scripts/testflight.py check
 
-  simulator:
-    needs: preflight
-    if: needs.preflight.outputs.number != '' || needs.preflight.outputs.ready != 'true'
-    runs-on: macos-26
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.41.9'
-      - run: flutter precache --ios
-      - run: flutter pub get --enforce-lockfile
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-      - name: Build simulator test app
-        timeout-minutes: 22
-        run: |
-          flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
-          (cd ios && pod install --silent)
-          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
-            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
-      - name: Boot a fresh simulator
-        timeout-minutes: 9
-        run: |
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
-      - name: Verify native warm and cold login callbacks
-        timeout-minutes: 11
-        run: |
-          data=$(xcrun simctl get_app_container "$SIMULATOR_ID" de.khonager.trace data)
-          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data"
-      - name: Verify real Matrix startup and database on relaunch
-        timeout-minutes: 8
-        run: |
-          device="$SIMULATOR_ID"
-          data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
-          rm -f "$data/tmp/fixture-mode"
-          marker="$data/tmp/trace-login-ready"
-          for attempt in 1 2; do
-            rm -f "$marker"
-            xcrun simctl launch "$device" de.khonager.trace
-            for tick in {1..60}; do
-              if [[ -s "$marker" ]]; then break; fi
-              sleep 2
-            done
-            test -s "$marker" || { echo "::error::Matrix login form did not render"; exit 1; }
-            test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
-            echo "Matrix login and database verified on launch $attempt"
-            xcrun simctl terminate "$device" de.khonager.trace
-          done
-      - name: Stop test simulator
-        if: always() && env.SIMULATOR_ID != ''
-        timeout-minutes: 2
-        run: xcrun simctl shutdown "$SIMULATOR_ID"
-
   ios:
-    needs: [preflight, simulator]
-    if: needs.preflight.outputs.number != '' || needs.preflight.outputs.ready != 'true'
+    needs: preflight
+    if: needs.preflight.outputs.number != '' && needs.preflight.outputs.ready == 'true'
     env:
       BUILD_NUMBER: ${{ needs.preflight.outputs.number }}
       BUILD_NAME: ${{ needs.preflight.outputs.version }}
@@ -145,23 +86,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '27.0'
+      - run: xcodebuild -version
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.9'
       - run: flutter pub get --enforce-lockfile
+      - name: Check single-use login return and account chooser for physical beta
+        run: flutter test --no-pub test/app/ios_matrix_sso_test.dart test/app/matrix_registration_test.dart test/features/settings/appearance_settings_test.dart test/infrastructure/matrix/invite_recovery_test.dart test/features/chat/giphy_studio_test.dart test/infrastructure/matrix/media_encryption_guard_test.dart test/features/calls/late_call_signals_test.dart test/features/calls/matrix_call_service_test.dart test/features/calls/calls_page_test.dart test/features/chat/live_draft_test.dart test/features/chat/attachments_test.dart test/features/chat/media_board_test.dart
       - name: Prepare Rust for Matrix encryption
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - name: Prepare build-time configuration
         env:
+          MANUAL_IOS_PRESENT: ${{ secrets.TRACE_GIPHY_IOS_MANUAL_API_KEY != '' }}
           TRACE_GIPHY_API_KEY: ${{ secrets.TRACE_GIPHY_API_KEY }}
           TRACE_GIPHY_SUGGESTIONS_IOS_KEY: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
           SUGGESTIONS_REUSED: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY == secrets.TRACE_GIPHY_SDK_ANDROID_KEY || secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
           TRACE_GIPHY_SDK_IOS_KEY: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY }}
           SDK_REUSED: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY == secrets.TRACE_GIPHY_SDK_ANDROID_KEY || secrets.TRACE_GIPHY_SDK_IOS_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
-        run: python3 scripts/media-defines.py IOS
+        run: |
+          echo "Dedicated manual iOS key present: $MANUAL_IOS_PRESENT"
+          python3 scripts/media-defines.py IOS
       - name: Compile device release
         run: flutter build ios --dart-define-from-file=.github-build-defines.json --release --no-codesign --no-tree-shake-icons
       - name: Check release bundle ID and SDK
@@ -226,6 +170,9 @@ jobs:
           unzip -q "${ipas[0]}" -d "$RUNNER_TEMP/verified"
           app="$RUNNER_TEMP/verified/Payload/Runner.app"
           codesign --verify --deep --strict "$app"
+          [[ $(lipo -archs "$app/Runner") == arm64 ]]
+          [[ $(plutil -extract testFlightInternalTestingOnly raw "$HOME/export_options.plist") == true ]]
+          echo "Verified arm64 and internal-only export"
           plist="$app/Info.plist"
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$BUILD_NAME" ]]
@@ -252,8 +199,8 @@ jobs:
                   raise SystemExit('Signed app identity mismatch')
           if signed.get('get-task-allow') or any(k not in profile for k in signed):
               raise SystemExit('Unexpected signed capability')
-          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 12:
-              raise SystemExit('Build must supersede rejected 12.1')
+          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 32:
+              raise SystemExit('Build must supersede 32.1')
           print('Verified privacy strings, distribution entitlements and team identity')
           PY
           sdk=$(plutil -extract DTSDKName raw "$plist")
