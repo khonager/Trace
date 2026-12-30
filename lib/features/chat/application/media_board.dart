@@ -53,12 +53,14 @@ class MediaBoard extends ChangeNotifier {
   void commit(
     String input,
     Iterable<MediaSearchKind> kinds, {
+    bool Function()? active,
     Duration delay = const Duration(milliseconds: 200),
   }) {
     final q = input.trim();
     if (q.isEmpty || _closed) return;
     _pause?.cancel();
     _pause = Timer(delay, () {
+      if (_closed || active?.call() == false) return;
       for (final k in kinds) {
         unawaited(_load(k, q));
       }

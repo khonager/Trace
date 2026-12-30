@@ -93,6 +93,33 @@ Future<void> _tapResult(WidgetTester tester, {bool sticker = false}) async {
 }
 
 void main() {
+  testWidgets(
+    'Matrix sticker favorites reload by account and pack without copying external media',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      MediaSearchResult example(String pack) => MediaSearchResult(
+        id: 'wave',
+        title: 'Synthetic',
+        source: 'room',
+        mimeType: 'image/png',
+        previewUri: Uri.parse('mxc://example.org/a'),
+        downloadUri: Uri.parse('mxc://example.org/a'),
+        pack: (room: '!r:example.org', key: pack),
+      );
+      final item = example('a');
+      await PackFavorites('alice').toggle(item);
+      final restored = PackFavorites('alice'), other = PackFavorites('bob');
+      await restored.ready;
+      await other.ready;
+      expect(restored.contains(item), isTrue);
+      expect(restored.contains(example('b')), isFalse);
+      expect(other.contains(item), isFalse);
+      await restored.toggle(item);
+      final after = PackFavorites('alice');
+      await after.ready;
+      expect(after.contains(item), isFalse);
+    },
+  );
   testWidgets('SDK All sends tapped type once and retains a failed draft', (
     tester,
   ) async {

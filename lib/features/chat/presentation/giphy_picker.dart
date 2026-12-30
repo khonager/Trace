@@ -254,6 +254,7 @@ class _StudioState extends State<_Studio> {
 
   void _submit() {
     _pause?.cancel();
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final term = _query.text.trim();
     if (_sending ||
         (_mode == StudioMode.text && term.isEmpty) ||
@@ -275,6 +276,7 @@ class _StudioState extends State<_Studio> {
       return;
     }
     if (_request?.searchQuery == term) return;
+    if (_mode != StudioMode.text) _submitted = term;
     setState(
       () => _request = GiphyContentRequest(
         mediaType: switch (_mode) {

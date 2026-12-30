@@ -35,6 +35,32 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
   KlipySearch _klipy = KlipySearch('');
   final _saved = <MediaSearchKind, List<MediaSearchResult>>{};
   bool _favorites = false;
+  bool _currentSheet() =>
+      mounted && ModalRoute.of(context)?.isCurrent == true && !_favorites;
+  PackFavorites? _packFavorites;
+  Future<void> _loadPacks() async {
+    final account = widget.client.current.account;
+    if (account == null || _packFavorites != null) return;
+    final store = _packFavorites = PackFavorites(account.userId);
+    try {
+      await store.ready;
+      if (mounted) setState(() {});
+    } catch (_) {
+      _notice('Could not load pack favorites.');
+    }
+  }
+
+  Future<void> _togglePack(MediaSearchResult item) async {
+    final store = _packFavorites;
+    if (store == null || !_matrix) return;
+    try {
+      await store.toggle(item);
+      if (mounted) setState(() {});
+    } catch (_) {
+      _notice('Could not save pack favorite.');
+    }
+  }
+
   bool get _matrix => _source == 'matrix';
   MatrixPacks? get _packs =>
       widget.client is MatrixPacks ? widget.client as MatrixPacks : null;
@@ -60,12 +86,13 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     final saved = widget.settings?.mediaProvider;
     if (saved == 'klipy' || saved == 'matrix') _source = saved!;
     _board = _newBoard();
+    if (_matrix) unawaited(_loadPacks());
     if (_source == 'klipy') unawaited(_readKey(restoring: true));
     if (_source == 'primary' &&
         _giphy &&
         _query.text.trim().isNotEmpty &&
         _query.text.trim().characters.length <= 50) {
-      _board.commit(_query.text, MediaSearchKind.values);
+      _board.commit(_query.text, MediaSearchKind.values, active: _currentSheet);
     }
     _restore();
   }
@@ -114,6 +141,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       _board = _newBoard();
     });
     if (persist) widget.settings?.selectMediaProvider(value);
+    if (_matrix) unawaited(_loadPacks());
     if (value == 'klipy') unawaited(_readKey());
   }
 
@@ -204,7 +232,11 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     FocusScope.of(context).unfocus();
     setState(() => _favorites = false);
     if (!_matrix && _board.provider.isConfigured) {
-      _board.commit(_query.text, only == null ? _kinds.toList() : [only]);
+      _board.commit(
+        _query.text,
+        only == null ? _kinds.toList() : [only],
+        active: _currentSheet,
+      );
     }
   }
 
@@ -478,6 +510,12 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                       tooltip: 'KLIPY app key',
                       icon: const Icon(Icons.key),
                     ),
+                  if (_matrix && _packFavorites != null)
+                    IconButton(
+                      tooltip: 'Pack favorites',
+                      onPressed: () => setState(() => _favorites = !_favorites),
+                      icon: Icon(_favorites ? Icons.star : Icons.star_outline),
+                    ),
                   if (_matrix && _packs?.canPublishPack(widget.room) == true)
                     IconButton(
                       onPressed: _import,
@@ -511,6 +549,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                     _board.commit(
                       text,
                       _kinds,
+                      active: _currentSheet,
                       delay: const Duration(milliseconds: 480),
                     );
                   }
@@ -530,7 +569,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
               const SizedBox(height: 6),
               Text(
                 _matrix
-                    ? 'Tap to send · Pack media is fetched from Matrix.'
+                    ? 'Matrix packs · Tap to send · Hold to favorite'
                     : _direct
                     ? 'GIPHY · Tap a result to send'
                     : 'Searches go to $_provider outside chat encryption.',
@@ -585,10 +624,14 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     if (_matrix) {
       final q = _query.text.trim().toLowerCase();
       final matches = (_packs?.stickers(widget.room) ?? [])
+          .where((e) => !_favorites || _packFavorites?.contains(e) == true)
           .where(
             (e) => '${e.id} ${e.title} ${e.source}'.toLowerCase().contains(q),
           )
           .toList();
+      if (matches.isEmpty && _favorites) {
+        return const Center(child: Text('No matching pack favorites'));
+      }
       if (matches.isEmpty) {
         return const Center(
           child: Text(
@@ -771,8 +814,11 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         onTap: () => _source == 'klipy'
             ? _preview(result, kind)
             : _sendDirect(result, kind),
-        onLongPress: () =>
-            _notice('Favorites are available for local stickers.'),
+        onLongPress: _matrix
+            ? () => unawaited(_togglePack(result))
+            : () => _notice(
+                'Favorites are available for local and Matrix stickers.',
+              ),
         borderRadius: BorderRadius.circular(12),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),
@@ -798,6 +844,12 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                         ),
                 ),
               ),
+              if (_matrix && _packFavorites?.contains(result) == true)
+                const Positioned(
+                  top: 4,
+                  left: 4,
+                  child: Icon(Icons.star, color: Colors.amber),
+                ),
               if (_matrix && result.pack!.room.isNotEmpty)
                 Positioned(
                   top: 0,

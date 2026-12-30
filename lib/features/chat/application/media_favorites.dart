@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:trace/core/secure_storage.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trace/features/chat/application/media_search.dart';
@@ -104,3 +105,49 @@ final class SharedPreferencesMediaFavoriteStore implements MediaFavoriteStore {
 
 String mediaFavoriteId(MediaSearchResult result) =>
     '${result.source}\u0000${result.id}';
+
+/// Store references only. Resolve from currently accessible Matrix packs.
+class PackFavorites {
+  PackFavorites(String userId)
+    : _key = 'trace.pack.favorites.v1.${base64Url.encode(utf8.encode(userId))}';
+  final String _key;
+  final _ids = <String>{};
+  late final Future<void> ready = _read();
+  bool _writing = false;
+  String _id(MediaSearchResult r) =>
+      jsonEncode([r.pack!.room, r.pack!.key, r.id]);
+  bool contains(MediaSearchResult r) => r.pack != null && _ids.contains(_id(r));
+  Future<void> _read() async {
+    final json = await traceSecureStorage.read(key: _key);
+    if (json != null) {
+      _ids.addAll(
+        (jsonDecode(json) as List).whereType<String>().take(
+          mediaFavoriteLimitPerKind,
+        ),
+      );
+    }
+  }
+
+  Future<void> toggle(MediaSearchResult item) async {
+    if (item.pack == null || _writing) return;
+    _writing = true;
+    try {
+      await ready;
+      final id = _id(item);
+      final next = {..._ids};
+      if (!next.remove(id)) {
+        if (next.length >= mediaFavoriteLimitPerKind) next.remove(next.first);
+        next.add(id);
+      }
+      await traceSecureStorage.write(
+        key: _key,
+        value: jsonEncode(next.toList()),
+      );
+      _ids
+        ..clear()
+        ..addAll(next);
+    } finally {
+      _writing = false;
+    }
+  }
+}
