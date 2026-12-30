@@ -13,6 +13,7 @@ import 'package:trace/features/lock/lock_controller.dart';
 import 'package:trace/features/chat/application/reaction_shortcuts.dart';
 import 'package:trace/features/lock/lock_widgets.dart';
 import 'dart:async';
+import 'package:trace/features/calls/application/call_service.dart';
 
 import 'package:trace/core/secure_storage.dart';
 import '../application/media_board.dart';
@@ -227,6 +228,20 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     } catch (_) {
       // The history dialog exposes storage failures without blocking chat sync.
     }
+  }
+
+  VoidCallback? get _voiceCall {
+    final client = widget.client;
+    if (client is! CallingClientPort || _conversations.isEmpty) return null;
+    final id = _conversations[_activeConversation].id;
+    final room = _allRooms.where((room) => room.id == id).firstOrNull;
+    if (room == null || !canCallRoom(room)) return null;
+    return () {
+      if (!mounted || !_inRoom(id) || widget.client != client) return;
+      FocusScope.of(context).unfocus();
+      final calls = (client as CallingClientPort).calls;
+      if (!calls.busy && calls.current == null) unawaited(calls.start(room));
+    };
   }
 
   Future<void> _showProfileHistory() async {
@@ -1932,6 +1947,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
               onTogglePinned: widget.client == null
                   ? null
                   : () => _togglePinned(_conversations[_activeConversation]),
+              onCall: _voiceCall,
               onProfileHistory:
                   _allRooms.any(
                     (room) =>
@@ -2072,6 +2088,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
               onTogglePinned: widget.client == null
                   ? null
                   : () => _togglePinned(_conversations[_activeConversation]),
+              onCall: _voiceCall,
               onProfileHistory:
                   _allRooms.any(
                     (room) =>
@@ -2726,6 +2743,7 @@ class _FocusedChatWorkspace extends StatelessWidget {
     required this.onOpenReply,
     required this.onTogglePinned,
     required this.onLeave,
+    required this.onCall,
     required this.onProfileHistory,
     required this.replyLabel,
     required this.attachmentBusy,
@@ -2766,6 +2784,7 @@ class _FocusedChatWorkspace extends StatelessWidget {
   final ValueChanged<String> onOpenReply;
   final VoidCallback? onTogglePinned;
   final VoidCallback? onLeave;
+  final VoidCallback? onCall;
   final VoidCallback? onProfileHistory;
   final String? replyLabel;
   final bool attachmentBusy;
@@ -2807,6 +2826,7 @@ class _FocusedChatWorkspace extends StatelessWidget {
         onOpenReply: onOpenReply,
         onTogglePinned: onTogglePinned,
         onLeave: onLeave,
+        onCall: onCall,
         onProfileHistory: onProfileHistory,
         replyLabel: replyLabel,
         attachmentBusy: attachmentBusy,
@@ -3045,6 +3065,7 @@ class _ConversationView extends StatelessWidget {
     required this.onOpenReply,
     required this.onTogglePinned,
     required this.onLeave,
+    required this.onCall,
     required this.onProfileHistory,
     required this.replyLabel,
     required this.attachmentBusy,
@@ -3084,6 +3105,7 @@ class _ConversationView extends StatelessWidget {
   final ValueChanged<String> onOpenReply;
   final VoidCallback? onTogglePinned;
   final VoidCallback? onLeave;
+  final VoidCallback? onCall;
   final VoidCallback? onProfileHistory;
   final String? replyLabel;
   final bool attachmentBusy;
@@ -3216,18 +3238,29 @@ class _ConversationView extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (onTogglePinned != null ||
+                if (onCall != null ||
+                    onTogglePinned != null ||
                     onLeave != null ||
                     onProfileHistory != null)
                   PopupMenuButton<String>(
                     key: Key('room-actions-${conversation.id}'),
                     tooltip: 'Room actions',
                     onSelected: (value) {
+                      if (value == 'call') onCall?.call();
                       if (value == 'history') onProfileHistory?.call();
                       if (value == 'pin') onTogglePinned?.call();
                       if (value == 'leave') onLeave!();
                     },
                     itemBuilder: (context) => [
+                      if (onCall != null)
+                        const PopupMenuItem(
+                          value: 'call',
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.call_outlined),
+                            title: Text('Call'),
+                          ),
+                        ),
                       if (onProfileHistory != null)
                         const PopupMenuItem(
                           value: 'history',

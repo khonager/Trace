@@ -1,3 +1,4 @@
+import 'package:trace/infrastructure/matrix/late_call_signals.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
@@ -18,6 +19,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
            platformMediaDevices ?? rtc.navigator.mediaDevices,
        _createEmptyStream = createEmptyStream ?? rtc.createLocalMediaStream {
     _media = _VoiceMediaDevices(this);
+    _lateSignals = LateCallSignals(_client, _allowed);
     runZonedGuarded(
       () {
         _voip = _TraceVoIP(_client, this);
@@ -32,6 +34,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     );
   }
   final matrix.Client _client;
+  late final LateCallSignals _lateSignals;
   final interfaces.MediaDevices _platformMediaDevices;
   final Future<rtc.MediaStream> Function(String) _createEmptyStream;
   late final matrix.VoIP _voip;
@@ -49,6 +52,28 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   int _generation = 0;
   String? _error;
   TraceCall? _pending;
+  Timer? _deadline;
+  CallPhase? _timedPhase;
+  void _watch() {
+    final phase = current?.phase;
+    if (phase == _timedPhase) return;
+    _deadline?.cancel();
+    _timedPhase = phase;
+    if (phase == null ||
+        phase == CallPhase.connected ||
+        phase == CallPhase.ending)
+      return;
+    _deadline = Timer(
+      Duration(seconds: phase == CallPhase.ringing ? 45 : 30),
+      () {
+        if (_closed || current?.phase != phase) return;
+        _error = phase == CallPhase.ringing
+            ? 'No answer. Try calling again later.'
+            : 'Call timed out. Check your connection and try again.';
+        unawaited(end());
+      },
+    );
+  }
 
   @override
   bool get busy => _busy || _ending != null;
@@ -81,7 +106,10 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
       _roomAllowed(roomId) &&
       _client.getRoomById(roomId)?.membership == matrix.Membership.join;
   void _publish() {
-    if (!_closed) notifyListeners();
+    if (!_closed) {
+      _watch();
+      notifyListeners();
+    }
   }
 
   @override
@@ -91,6 +119,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   }) {
     _foreground = foreground;
     _roomAllowed = roomAllowed;
+    _lateSignals.prune();
     final call = current;
     if (call != null && !_allowed(call.roomId)) {
       // Invalidate pending microphone/ICE work even if no session exists yet.
@@ -106,6 +135,11 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
     final nativeRoom = _client.getRoomById(room.id);
     if (nativeRoom == null || nativeRoom.summary.mJoinedMemberCount != 2) {
       _error = 'Voice calls need a joined chat with exactly two members.';
+      _publish();
+      return;
+    }
+    if (nativeRoom.encrypted && !_client.encryptionEnabled) {
+      _error = 'Encryption is not ready. Try again after sync.';
       _publish();
       return;
     }
@@ -195,6 +229,7 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   Future<void> end() async {
     _generation++;
     _pending = null;
+    _publish();
     await _endSession();
     _publish();
   }
@@ -256,6 +291,9 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
         (_session != null && !identical(_session, session))) {
       return;
     }
+    if (session.direction == matrix.CallDirection.kOutgoing && _pending == null)
+      return;
+    if (identical(_session, session)) return;
     _session = session;
     _pending = null;
     _listeners[session] = [
@@ -341,8 +379,10 @@ class MatrixCallService extends CallService implements matrix.WebRTCDelegate {
   }
 
   Future<void> close() async {
+    _deadline?.cancel();
     _closed = true;
     _foreground = false;
+    await _lateSignals.close();
     await end();
     for (final session in _listeners.keys.toList()) {
       await _release(session);
@@ -440,7 +480,9 @@ class _TraceVoIP extends matrix.VoIP {
   @override
   Future<List<Map<String, dynamic>>> getIceServers() async {
     try {
-      final credentials = await client.getTurnServer();
+      final credentials = await client.getTurnServer().timeout(
+        const Duration(seconds: 8),
+      );
       return [
         {
           'username': credentials.username,

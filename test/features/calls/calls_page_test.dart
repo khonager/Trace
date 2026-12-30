@@ -107,6 +107,9 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('Mute'));
       expect(calls.mutes, 1);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('00:02'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
       expect(find.text('Answer'), findsNothing);
     },
   );

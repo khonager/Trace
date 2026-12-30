@@ -1,3 +1,5 @@
+import 'package:trace/features/calls/application/call_service.dart';
+import '../calls/calls_page_test.dart' show FakeCalls;
 import 'dart:convert';
 import 'package:trace/features/chat/application/configured_media_search_client.dart';
 import 'package:giphy_flutter_sdk/dto/giphy_content_request.dart';
@@ -101,6 +103,26 @@ Future<void> _sendPreview(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('room menu calls the same voice service and keeps the draft', (
+    tester,
+  ) async {
+    final client = _DialClient();
+    await _openChat(
+      tester,
+      client: client,
+      picker: () async => null,
+      settings: AppearanceSettings(),
+    );
+    final field = find.byKey(const Key('message-composer-room-1'));
+    await tester.enterText(field, 'test draft');
+    await tester.tap(find.byTooltip('Room actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Call'));
+    await tester.pumpAndSettle();
+    expect(client.calls.startedRoom, 'room-1');
+    expect(tester.widget<TextField>(field).controller!.text, 'test draft');
+  });
+
   testWidgets(
     'All sends one pair only on submit, switching providers keeps edited copy private',
     (tester) async {
@@ -1352,7 +1374,12 @@ final class _FakeMediaSearch implements MediaSearchPort {
   }
 }
 
-final class _AttachmentClient implements MatrixClientPort {
+final class _DialClient extends _AttachmentClient implements CallingClientPort {
+  @override
+  final calls = FakeCalls();
+}
+
+class _AttachmentClient implements MatrixClientPort {
   Completer<void>? pendingSend;
   bool failSend = false;
   String room = 'room-1';

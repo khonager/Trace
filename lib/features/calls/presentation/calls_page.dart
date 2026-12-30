@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/features/calls/application/call_service.dart';
@@ -40,9 +42,7 @@ class CallsPage extends StatelessWidget {
             children: [
               Text('Calls', style: Theme.of(context).textTheme.headlineMedium),
               const SizedBox(height: 8),
-              const Text(
-                'Voice calls work while Trace is open. Choose a direct chat to call.',
-              ),
+              const Text('Choose a chat. Both people need Trace open.'),
               const SizedBox(height: 20),
               if (rooms.isEmpty)
                 const Text(
@@ -51,9 +51,7 @@ class CallsPage extends StatelessWidget {
               for (final room in rooms)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const CircleAvatar(
-                    child: Icon(Icons.person_outline),
-                  ),
+                  leading: _CallerAvatar(client: client!, room: room),
                   title: Text(room.name),
                   trailing: IconButton(
                     tooltip: 'Call ${room.name}',
@@ -106,59 +104,166 @@ class CallControls extends StatelessWidget {
               };
         return Material(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (call != null) ...[
-                  Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  Semantics(liveRegion: true, child: Text(status)),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 8,
-                    children: [
-                      if (call.canAnswer)
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * .42,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (call != null) ...[
+                    if (rooms.isNotEmpty)
+                      _CallerAvatar(client: client, room: rooms.first),
+                    const SizedBox(height: 6),
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    Semantics(liveRegion: true, child: Text(status)),
+                    if (call.phase == CallPhase.connected)
+                      _Elapsed(key: ValueKey(call.roomId)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      children: [
+                        if (call.canAnswer)
+                          FilledButton.icon(
+                            onPressed: calls.busy ? null : calls.answer,
+                            icon: const Icon(Icons.call),
+                            label: const Text('Answer'),
+                          ),
+                        if (call.phase == CallPhase.connected)
+                          OutlinedButton.icon(
+                            onPressed: calls.busy ? null : calls.toggleMute,
+                            icon: Icon(call.muted ? Icons.mic_off : Icons.mic),
+                            label: Text(call.muted ? 'Unmute' : 'Mute'),
+                          ),
                         FilledButton.icon(
-                          onPressed: calls.busy ? null : calls.answer,
-                          icon: const Icon(Icons.call),
-                          label: const Text('Answer'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Theme.of(
+                              context,
+                            ).colorScheme.error,
+                            foregroundColor: Theme.of(
+                              context,
+                            ).colorScheme.onError,
+                          ),
+                          onPressed: calls.end,
+                          icon: const Icon(Icons.call_end),
+                          label: Text(call.canAnswer ? 'Decline' : 'Hang up'),
                         ),
-                      if (call.phase == CallPhase.connected)
-                        OutlinedButton.icon(
-                          onPressed: calls.busy ? null : calls.toggleMute,
-                          icon: Icon(call.muted ? Icons.mic_off : Icons.mic),
-                          label: Text(call.muted ? 'Unmute' : 'Mute'),
+                      ],
+                    ),
+                  ],
+                  if (calls.error != null)
+                    Row(
+                      children: [
+                        Expanded(child: Text(calls.error!)),
+                        IconButton(
+                          tooltip: 'Dismiss call error',
+                          onPressed: calls.clearError,
+                          icon: const Icon(Icons.close),
                         ),
-                      TextButton.icon(
-                        onPressed: calls.end,
-                        icon: const Icon(Icons.call_end),
-                        label: Text(call.canAnswer ? 'Decline' : 'Hang up'),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
                 ],
-                if (calls.error != null)
-                  Row(
-                    children: [
-                      Expanded(child: Text(calls.error!)),
-                      IconButton(
-                        tooltip: 'Dismiss call error',
-                        onPressed: calls.clearError,
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-              ],
+              ),
             ),
           ),
         );
       },
     );
   }
+}
+
+class _CallerAvatar extends StatefulWidget {
+  const _CallerAvatar({required this.client, required this.room});
+  final MatrixClientPort client;
+  final MatrixRoom room;
+  @override
+  State<_CallerAvatar> createState() => _CallerAvatarState();
+}
+
+class _CallerAvatarState extends State<_CallerAvatar> {
+  Future<Uint8List>? _photo;
+  void _load() {
+    final uri = widget.room.avatarMediaUri;
+    _photo = uri == null || uri.scheme != 'mxc'
+        ? null
+        : Future.sync(() => widget.client.downloadMediaThumbnail(uri));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(_CallerAvatar old) {
+    super.didUpdateWidget(old);
+    if (old.client != widget.client ||
+        old.room.avatarMediaUri != widget.room.avatarMediaUri)
+      _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.room.name.trim();
+    final fallback = CircleAvatar(
+      radius: 26,
+      child: Text(name.isEmpty ? '?' : name.characters.first.toUpperCase()),
+    );
+    return FutureBuilder<Uint8List>(
+      key: ObjectKey(_photo),
+      future: _photo,
+      builder: (context, snapshot) => snapshot.hasData
+          ? ClipOval(
+              child: Image.memory(
+                snapshot.data!,
+                width: 52,
+                height: 52,
+                cacheWidth: 156,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => fallback,
+              ),
+            )
+          : fallback,
+    );
+  }
+}
+
+class _Elapsed extends StatefulWidget {
+  const _Elapsed({super.key});
+  @override
+  State<_Elapsed> createState() => _ElapsedState();
+}
+
+class _ElapsedState extends State<_Elapsed> {
+  late final Timer _timer;
+  int _seconds = 0;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(
+      const Duration(seconds: 1),
+      (timer) => setState(() => _seconds = timer.tick),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+    '${(_seconds ~/ 60).toString().padLeft(2, '0')}:${(_seconds % 60).toString().padLeft(2, '0')}',
+    style: Theme.of(context).textTheme.titleMedium,
+  );
 }
