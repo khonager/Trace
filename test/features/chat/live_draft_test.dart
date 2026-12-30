@@ -155,6 +155,38 @@ void main() {
       receiver.dispose();
     },
   );
+  testWidgets(
+    'unsafe text, queued consent changes and stale generations fail closed',
+    (tester) async {
+      start(tester);
+      sender.share(true);
+      sender.edit('before');
+      receiver.watch(true);
+      await tester.pump(pause);
+      expect(a.sent, isEmpty);
+      sender.edit('pending');
+      receiver.watch(false);
+      receiver.watch(true);
+      await tester.pump(pause);
+      expect(a.sent, isEmpty);
+      sender.edit('hello\u202E');
+      sender.edit('x' * 513);
+      await tester.pump(pause);
+      expect(a.sent.every((s) => !s.contains('"text"')), isTrue);
+      sender.edit('allowed');
+      await tester.pump(pause);
+      expect(receiver.visible, 'allowed');
+      final frame = jsonDecode(a.sent.last) as Map;
+      receiver.watch(false);
+      receiver.watch(true);
+      b.input.add(jsonEncode({...frame, 'n': 200}));
+      await tester.pump();
+      expect(receiver.visible, isEmpty);
+      sender.dispose();
+      receiver.dispose();
+    },
+  );
+
   testWidgets('disconnect and navigation discard pending edits', (
     tester,
   ) async {
@@ -243,11 +275,15 @@ void main() {
       await tester.pump();
       expect(find.text('Unsent · Hi there'), findsOneWidget);
       await tester.enterText(field, 'pending');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump(pause);
       expect(find.text('Unsent · Hi there'), findsNothing);
       expect(left.sent.where((v) => v.contains('pending')), isEmpty);
       expect(left.authorized || right.authorized, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpWidget(const SizedBox());
     },
