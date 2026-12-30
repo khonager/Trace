@@ -1,6 +1,6 @@
 set -euo pipefail
 repo=${TRACE_UI:?}
-[[ $(git -C "$repo" rev-parse HEAD^) == ab85962cfc010792bee15a04d184df80d4c69c39 ]]
+[[ $(git -C "$repo" rev-parse HEAD^) == 622eea262322338d9d50aa9479f5c5206fd210dc ]]
 app=$repo/android/app
 main=$app/src/main
 [[ ! -e $main/jniLibs && ! -e $app/trace-rust.pro ]]

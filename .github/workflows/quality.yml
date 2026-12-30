@@ -42,9 +42,16 @@ jobs:
       - name: Build isolated Rust libraries
         working-directory: qualification/android
         run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           rustup target add aarch64-linux-android x86_64-linux-android
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          test -d "$ANDROID_NDK_HOME" || sdkmanager 'ndk;28.2.13676358'
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            curl -fsSL https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+            echo "a7b54a5de87fecd125a17d54f73c446199e72a64  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+            export ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r28c"
+          fi
           bash build.sh aarch64-linux-android x86_64-linux-android
           python3 verify.py
       - name: Compile candidate only without publishing

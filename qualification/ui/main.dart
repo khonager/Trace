@@ -76,29 +76,35 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           ? 'Sign-in incomplete. Retry using your trusted server.'
           : 'Could not finish. Check your connection and device verification.';
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           busy = false;
         });
+      }
     }
   }
 
   bool hosted = true;
   Completer<Uri>? pending;
   Future<void> browser() async {
-    if (await keys.read(RustDeviceKeys.name) == null)
+    if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
+    }
     final url = await sdk.begin();
     final response = Completer<Uri>();
     pending = response;
     final sub = AppLinks().uriLinkStream.listen((uri) {
-      if (uri.scheme == 'trace' && uri.host == 'login' && !response.isCompleted)
+      if (uri.scheme == 'trace' &&
+          uri.host == 'login' &&
+          !response.isCompleted) {
         response.complete(uri);
+      }
     });
     try {
       if (mounted) setState(() {});
-      if (!await launchUrl(url, mode: LaunchMode.externalApplication))
+      if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
         throw StateError('browser');
+      }
       final redirect = await response.future.timeout(
         const Duration(minutes: 5),
       );
@@ -124,10 +130,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     if (uri.scheme != 'https' ||
         uri.host.isEmpty ||
         user.text.trim().isEmpty ||
-        password.text.isEmpty)
+        password.text.isEmpty) {
       throw FormatException();
-    if (await keys.read(RustDeviceKeys.name) == null)
+    }
+    if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
+    }
     final pw = password.text;
     password.clear();
     await sdk.login(
@@ -166,8 +174,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
 
   void schedule() {
     timer?.cancel();
-    if (active && mounted && page == 'chat')
+    if (active && mounted && page == 'chat') {
       timer = Timer(Duration(seconds: error.isEmpty ? 2 : 10), poll);
+    }
   }
 
   Future<void> poll() async {
@@ -180,14 +189,16 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final room = sdk.selected;
     try {
       final next = await sdk.timeline();
-      if (mounted && page == 'chat' && room == sdk.selected)
+      if (mounted && page == 'chat' && room == sdk.selected) {
         setState(() {
           rows = next;
           if (error == 'Sync interrupted') error = '';
         });
+      }
     } catch (_) {
-      if (mounted && page == 'chat' && error.isEmpty)
+      if (mounted && page == 'chat' && error.isEmpty) {
         setState(() => error = 'Sync interrupted');
+      }
     } finally {
       polling = false;
       schedule();
@@ -306,8 +317,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       if (pending != null)
                         TextButton(
                           onPressed: () {
-                            if (pending?.isCompleted == false)
+                            if (pending?.isCompleted == false) {
                               pending!.complete(Uri());
+                            }
                           },
                           child: const Text('Cancel sign-in'),
                         ),
