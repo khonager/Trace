@@ -224,15 +224,21 @@ jobs:
           old="$RUNNER_TEMP/previous.apk"
           curl -fsSL https://github.com/khonager/Trace/releases/download/dev-latest/Trace-unstable-android.apk -o "$old"
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          cert() {
-            "$signer" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}'
-          }
-          before=$(cert "$old")
-          after=$(cert "$apk")
-          test -n "$before" && test "$before" = "$after" || exit 1
+          trap 'echo "::error::Upgrade check failed on line $LINENO"' ERR
+          echo "Checking public APK signing certificates"
           for package in "$old" "$apk"; do
+            report="$RUNNER_TEMP/$(basename "$package").cert"
+            "$signer" verify --verbose --print-certs "$package" > "$report"
+            grep -Ei '^Signer .*certificate SHA-256 digest:' "$report" || true
+            "$signer" verify --print-certs-pem "$package" > "$report.pem"
+            test "$(grep -c 'BEGIN CERTIFICATE' "$report.pem")" = 1
+            openssl x509 -in "$report.pem" -outform DER -out "$report.der"
+            test -s "$report.der"
+            echo "Using $(apkanalyzer manifest application-id "$package") version $(apkanalyzer manifest version-code "$package")"
             test "$(apkanalyzer manifest application-id "$package")" = chat.trace.client
           done
+          cmp "$RUNNER_TEMP/previous.apk.cert.der" "$RUNNER_TEMP/app-release.apk.cert.der"
+          echo "Signing certificates match byte for byte"
           previous=$(apkanalyzer manifest version-code "$old")
           test "$previous" -ge 106
           if [ "$previous" = 106 ]; then
