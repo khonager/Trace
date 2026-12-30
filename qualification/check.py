@@ -2,6 +2,13 @@ import subprocess as sp,time,re,xml.etree.ElementTree as ET
 def adb(*args):
  return sp.check_output(['adb',*args],stderr=sp.DEVNULL,timeout=45)
 adb('install','build/app/outputs/flutter-apk/app-release.apk')
+# Resolve synthetic callback intents only; never inject authorization tokens.
+def resolves(uri):
+ return b'chat.trace.client/' in adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.VIEW','-c','android.intent.category.BROWSABLE','-d',uri)
+assert resolves('com.github.khonager.trace:/login?code=synthetic'), 'Expected callback is not routed to Trace'
+for bad in ['com.github.khonager.trace:/other?code=synthetic','com.github.khonager.trace://login?code=synthetic','trace://login?code=synthetic']:
+ assert not resolves(bad), 'Unexpected callback route accepted'
+print('Android callback resolution passed')
 adb('shell','am','start','-n','chat.trace.client/.MainActivity')
 tapped=False
 for _ in range(32):

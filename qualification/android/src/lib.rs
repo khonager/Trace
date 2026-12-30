@@ -17,9 +17,11 @@ fn install(c:&Client,server:String,dir:std::path::PathBuf,cipher:XChaCha20Poly13
 }
 use matrix_sdk::{authentication::{AuthSession,oauth::{OAuthSession,registration::ClientMetadata}},ruma::serde::Raw,reqwest::Url};
 const API:&str="https://matrix-client.matrix.org";
+// Native OAuth private-use scheme: reverse-DNS of the registered client URI, no authority.
+const CALLBACK:&str="com.github.khonager.trace:/login";
 static PENDING:Mutex<Option<(Client,String,std::time::Instant,std::path::PathBuf)>>=Mutex::new(None);
 fn callback(raw:&str,state:&str)->Result<Url>{
- if raw.split('?').next()!=Some("trace://login") || raw.len()>8192{return Err("callback".into())}
+ if raw.split('?').next()!=Some(CALLBACK) || raw.len()>8192{return Err("callback".into())}
  let u=Url::parse(raw)?;
  let values=|key:&str|u.query_pairs().filter(|(k,_)|k==key).map(|(_,v)|v.into_owned()).collect::<Vec<_>>();
  let code=values("code");let iss=values("iss");
@@ -96,14 +98,14 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  if op=="begin"{
  if server!=API{return Err("origin".into())}
  stage("discovery");let issuer=c.oauth().server_metadata().await?;stage("issuer");if issuer.registration_endpoint.as_ref().map(|url|url.origin().ascii_serialization()).as_deref()!=Some("https://account.matrix.org")||issuer.issuer.as_str()!="https://account.matrix.org/"||issuer.authorization_endpoint.origin().ascii_serialization()!="https://account.matrix.org"||issuer.token_endpoint.origin().ascii_serialization()!="https://account.matrix.org"{return Err("issuer".into())}
- stage("registration");let meta:Raw<ClientMetadata>=serde_json::from_value(json!({"application_type":"native","client_name":"Trace","client_uri":"https://github.com/khonager/Trace","redirect_uris":["trace://login"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}))?;
- let a=c.oauth().login(Url::parse("trace://login")?,None,Some(meta.into()),None).build().await?;
+ stage("registration");let meta:Raw<ClientMetadata>=serde_json::from_value(json!({"application_type":"native","client_name":"Trace","client_uri":"https://github.com/khonager/Trace","redirect_uris":[CALLBACK],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}))?;
+ let a=c.oauth().login(Url::parse(CALLBACK)?,None,Some(meta.into()),None).build().await?;
  stage("authorize");if a.url.origin().ascii_serialization()!="https://account.matrix.org"||!a.url.query_pairs().any(|(k,v)|k=="code_challenge_method"&&v=="S256"){return Err("issuer".into())}
  let url=a.url.to_string();
  *PENDING.lock().unwrap()=Some((c,a.state.secret().to_owned(),std::time::Instant::now(),dir));
  return Ok(json!(url))
  }
- stage("password");c.matrix_auth().login_username(req["user"].as_str().ok_or("user")?,req["password"].as_str().ok_or("password")?).send().await?;
+ stage("password");if server==API{return Err("Matrix.org requires browser sign-in".into())}c.matrix_auth().login_username(req["user"].as_str().ok_or("user")?,req["password"].as_str().ok_or("password")?).send().await?;
  }
  c};
  let identity=c.encryption().ed25519_key().await.ok_or("identity")?;
@@ -205,8 +207,8 @@ mod verifier {
 }
 
 #[test]fn callback_checks(){
- assert!(callback("trace://login?code=c&state=s","s").is_ok());
- for v in ["https://login?code=c&state=s","trace://other?code=c&state=s","trace://login?code=c&state=x","trace://login?code=c&state=s&state=s","trace://login?code=c&state=s&iss=bad","trace://login?code=c&state=s#error","trace://login?code=c&code=y&state=s"]{assert!(callback(v,"s").is_err())}
+ assert!(callback("com.github.khonager.trace:/login?code=c&state=s","s").is_ok());
+ for v in ["https://login?code=c&state=s","trace://login?code=c&state=s","com.github.khonager.trace://login?code=c&state=s","com.github.khonager.trace:/other?code=c&state=s","com.github.khonager.trace:/login?code=c&state=x","com.github.khonager.trace:/login?code=c&state=s&state=s","com.github.khonager.trace:/login?code=c&state=s&iss=bad","com.github.khonager.trace:/login?code=c&state=s#error","com.github.khonager.trace:/login?code=c&code=y&state=s"]{assert!(callback(v,"s").is_err())}
 }
 #[test]
 fn sdk_pkce(){
@@ -226,11 +228,11 @@ fn sdk_pkce(){
  tokio::runtime::Runtime::new().unwrap().block_on(async{
  let c=Client::builder().handle_refresh_tokens().homeserver_url(&origin).build().await.unwrap();
  let oauth=c.oauth();oauth.restore_registered_client(serde_json::from_value(json!("synthetic")).unwrap());
- let a=oauth.login(Url::parse("trace://login").unwrap(),Some("SYNTH".into()),None,None).build().await.unwrap();
- for (key,value) in [("code_challenge_method","S256"),("redirect_uri","trace://login"),("state",a.state.secret().as_str())]{assert!(a.url.query_pairs().any(|(k,v)|k==key&&v==value));}
+ let a=oauth.login(Url::parse(CALLBACK).unwrap(),Some("SYNTH".into()),None,None).build().await.unwrap();
+ for (key,value) in [("code_challenge_method","S256"),("redirect_uri",CALLBACK),("state",a.state.secret().as_str())]{assert!(a.url.query_pairs().any(|(k,v)|k==key&&v==value));}
  assert!(a.url.query_pairs().any(|(k,v)|k=="code_challenge"&&v.len()==43));
- assert!(oauth.finish_login(Url::parse("trace://login?state=wrong&code=fake").unwrap().into()).await.is_err());
- let redirect=Url::parse_with_params("trace://login",[("code","mock"),("state",a.state.secret().as_str())]).unwrap();
+ assert!(oauth.finish_login(Url::parse("com.github.khonager.trace:/login?state=wrong&code=fake").unwrap().into()).await.is_err());
+ let redirect=Url::parse_with_params(CALLBACK,[("code","mock"),("state",a.state.secret().as_str())]).unwrap();
  oauth.finish_login(redirect.clone().into()).await.unwrap();
  assert!(oauth.finish_login(redirect.into()).await.is_err());
  let dir=std::env::temp_dir().join(format!("trace-exchange-{}",std::process::id()));

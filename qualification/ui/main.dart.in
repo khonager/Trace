@@ -102,8 +102,10 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final response = Completer<Uri>();
     pending = response;
     final sub = AppLinks().uriLinkStream.listen((uri) {
-      if (uri.scheme == 'trace' &&
-          uri.host == 'login' &&
+      if (uri.scheme == 'com.github.khonager.trace' &&
+          !uri.hasAuthority &&
+          uri.path == '/login' &&
+          !uri.hasFragment &&
           !response.isCompleted) {
         response.complete(uri);
       }
@@ -140,6 +142,19 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           ? host
           : 'https://$host',
     );
+    // Matrix.org has delegated OAuth; do not send its password to legacy login.
+    if (uri.scheme == 'https' &&
+        (uri.host == 'matrix.org' || uri.host == 'matrix-client.matrix.org') &&
+        uri.userInfo.isEmpty &&
+        (uri.path.isEmpty || uri.path == '/') &&
+        !uri.hasQuery &&
+        !uri.hasFragment &&
+        (!uri.hasPort || uri.port == 443)) {
+      password.clear();
+      setState(() => hosted = true);
+      await browser();
+      return;
+    }
     if (uri.scheme != 'https' ||
         uri.host.isEmpty ||
         user.text.trim().isEmpty ||
