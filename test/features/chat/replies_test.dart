@@ -1,9 +1,39 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart';
 
 void main() {
+  for (final newer in [false, true]) {
+    testWidgets('failed encrypted send preserves composer, newer=$newer', (
+      tester,
+    ) async {
+      final client = _ReplyClient()..pending = Completer<void>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ChatsPage(client: client)),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('conversation-row-0')));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const Key('message-composer-room-1'));
+      final controller = tester.widget<TextField>(field).controller!;
+      await tester.enterText(field, '  synthetic draft  ');
+      controller.selection = const TextSelection.collapsed(offset: 4);
+      final initial = controller.value;
+      await tester.tap(find.byKey(const Key('send-message-room-1')));
+      await tester.pump();
+      expect(controller.text, isEmpty);
+      if (newer) await tester.enterText(field, 'newer');
+      client.pending!.completeError(Exception('No eligible device'));
+      await tester.pump();
+      expect(controller.text, newer ? 'newer' : initial.text);
+      if (!newer) expect(controller.selection, initial.selection);
+      expect(client.sent, isEmpty);
+      expect(find.textContaining('No eligible device'), findsOneWidget);
+    });
+  }
   testWidgets('renders reply context and preserves reply target when sending', (
     tester,
   ) async {
@@ -109,12 +139,14 @@ final class _ReplyClient implements MatrixClientPort {
   @override
   Future<void> setTyping(String roomId, bool typing) async {}
 
+  Completer<void>? pending;
   @override
   Future<void> sendText({
     required String roomId,
     required String body,
     String? replyToEventId,
   }) async {
+    await pending?.future;
     sent.add((body, replyToEventId));
   }
 

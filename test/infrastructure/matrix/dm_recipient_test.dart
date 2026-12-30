@@ -52,6 +52,7 @@ class _Room extends m.Room {
         membership: m.Membership.join,
       );
   int sent = 0;
+  bool confirmed = true;
   bool member = true;
   @override
   bool get encrypted => true;
@@ -78,7 +79,7 @@ class _Room extends m.Room {
     bool displayPendingEvent = true,
   }) async {
     sent++;
-    return 'fixture';
+    return confirmed ? 'fixture' : null;
   }
 }
 
@@ -118,16 +119,27 @@ void main() {
           blocked,
         );
         expect(room.sent, 0);
-        expect(client.queries, 1);
+        expect(client.queries, 2);
         client.eligible = true;
-        client.userDeviceKeys[client.peer]!.outdated = true;
+        // A new verified key may arrive before the sync change flag.
         room.member = false;
         await expectLater(send(), blocked);
         room.member = true;
         await send();
         await send();
-        expect(client.queries, 2);
+        expect(client.queries, 3);
         expect(room.sent, 2);
+        room.confirmed = false;
+        await expectLater(
+          send(),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e.toString(),
+              'reason',
+              contains('Delivery was not confirmed'),
+            ),
+          ),
+        );
       },
     );
   }

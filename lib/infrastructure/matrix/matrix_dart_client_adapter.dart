@@ -310,18 +310,19 @@ final class MatrixDartClientAdapter
     if (peer == null || peer == _client.userID) return;
     await _client.userDeviceKeysLoading;
     final known = _client.userDeviceKeys[peer];
-    // getUserDeviceKeys fetches missing lists itself. A cached empty or
-    // stale list needs an explicit refresh before the SDK can share keys.
-    if (known != null && (known.outdated || known.deviceKeys.isEmpty)) {
+    // The SDK fetches absent lists. Refresh once on an explicit send if
+    // sync has not yet delivered the peer's new device or signature.
+    bool eligible(matrix.DeviceKeys d) =>
+        d.userId == peer && d.isValid && d.encryptToDevice;
+    if (known != null &&
+        (known.outdated || !known.deviceKeys.values.any(eligible))) {
       await _client.updateUserDeviceKeys(additionalUsers: {peer});
     }
     final devices = await room.getUserDeviceKeys();
     if (room.membership != matrix.Membership.join ||
         room.directChatMatrixID != peer ||
         _client.userDeviceKeys[peer]?.outdated != false ||
-        !devices.any(
-          (d) => d.userId == peer && d.isValid && d.encryptToDevice,
-        )) {
+        !devices.any(eligible)) {
       throw Exception(
         'No eligible device for this encrypted chat. Check membership and device verification, then retry.',
       );
@@ -339,12 +340,18 @@ final class MatrixDartClientAdapter
         ? null
         : await room.getEventById(replyToEventId);
     await _requireDmRecipient(room);
-    await room.sendTextEvent(
+    final sent = await room.sendTextEvent(
       body,
       txid: 'trace-${DateTime.now().microsecondsSinceEpoch}',
       inReplyTo: replyTo,
       displayPendingEvent: true,
     );
+    // SDK commands can complete without producing a message event.
+    if (sent == null && !body.startsWith('/')) {
+      throw Exception(
+        'Delivery was not confirmed. Check the chat before retrying.',
+      );
+    }
   }
 
   @override
