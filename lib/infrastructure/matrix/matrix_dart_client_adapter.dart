@@ -1,3 +1,4 @@
+import 'package:trace/features/notifications/matrix_alerts.dart';
 import 'dart:async';
 import 'package:trace/features/chat/application/matrix_packs.dart';
 import 'package:trace/features/chat/application/media_search.dart';
@@ -42,10 +43,13 @@ final class MatrixDartClientAdapter
         MatrixPacks,
         MatrixAccountManagementPort,
         MatrixRecoveryPort,
+        AlertClient,
         CallingClientPort {
   MatrixDartClientAdapter(this._client);
 
   final matrix.Client _client;
+  @override
+  late final alerts = MatrixAlerts(_client);
   MatrixCallService? _calls;
   @override
   CallService get calls => _calls ??= MatrixCallService(
@@ -206,6 +210,8 @@ final class MatrixDartClientAdapter
 
   @override
   Future<void> logout() async {
+    await alerts.init();
+    await alerts.disable();
     _calls?.setAvailability(foreground: false, roomAllowed: (_) => false);
     await _calls?.end();
     for (final timeline in _timelines.values.toList()) {
@@ -1052,6 +1058,7 @@ final class MatrixDartClientAdapter
 
   @override
   Future<void> close() async {
+    alerts.close();
     await _calls?.close();
     for (final timeline in _timelines.values.toList()) {
       await timeline.close();

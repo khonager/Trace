@@ -70,3 +70,7 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("org.unifiedpush.android:connector:3.1.2")
+}

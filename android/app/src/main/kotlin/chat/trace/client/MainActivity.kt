@@ -11,8 +11,60 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
+    private var permissionResult: MethodChannel.Result? = null
+
+    override fun onResume() {
+        super.onResume()
+        TracePush.visible = true
+        TracePush.acceptTap(this, intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        TracePush.acceptTap(this, intent)
+    }
+
+    override fun onPause() {
+        TracePush.visible = false
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        permissionResult?.success(false)
+        permissionResult = null
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 4051) {
+            permissionResult?.success(TracePush.permitted(this))
+            permissionResult = null
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chat.trace/alerts")
+            .setMethodCallHandler { call, result ->
+                try {
+                    if (call.method == "permission" && android.os.Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        val pref = getSharedPreferences("trace-alerts", MODE_PRIVATE)
+                        if (permissionResult != null || pref.getBoolean("asked", false)) {
+                            result.success(false)
+                        } else {
+                            pref.edit().putBoolean("asked", true).apply()
+                            permissionResult = result
+                            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4051)
+                        }
+                    } else {
+                        TracePush.handle(this, call, result)
+                    }
+                } catch (_: Exception) {
+                    result.error("unavailable", "Notification setup unavailable", null)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chat.trace/installation")
             .setMethodCallHandler { call, result ->
                 val user = call.arguments as? String
