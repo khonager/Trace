@@ -1,3 +1,4 @@
+import 'package:trace/features/notifications/matrix_alerts.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:trace/app/installation_trust.dart';
@@ -359,6 +360,12 @@ class MatrixSessionController extends ChangeNotifier
     _roomKeyRequestSubscription = null;
     await _clearVerifications();
     await _clearRoomKeyRequests();
+    final old = client;
+    if (old is AlertClient) {
+      final alerts = (old as AlertClient).alerts;
+      await alerts.init();
+      await alerts.disable();
+    }
     await client.close();
     client = await factory(profileId);
     _activeProfileId = profileId;

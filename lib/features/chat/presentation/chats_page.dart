@@ -61,6 +61,7 @@ class ChatsPage extends StatefulWidget {
     super.key,
     this.client,
     this.navigation,
+    this.openAlert,
     this.saveAttachment,
     this.openLink,
     this.pickAttachment,
@@ -73,6 +74,7 @@ class ChatsPage extends StatefulWidget {
 
   final MatrixClientPort? client;
   final Widget? navigation;
+  final ValueNotifier<String?>? openAlert;
   final Future<String?> Function(MatrixAttachmentData attachment)?
   saveAttachment;
   final Future<bool> Function(Uri uri)? openLink;
@@ -184,6 +186,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       account: widget.client?.current.account?.userId ?? 'demo',
       loadThumbnail: widget.client?.downloadMediaThumbnail,
     );
+    widget.openAlert?.addListener(_openAlert);
     _allRooms = widget.client?.current.rooms ?? const [];
     unawaited(_observeProfiles(_allRooms));
     _spaceOrder = widget.client?.current.spaceOrder ?? const [];
@@ -424,6 +427,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    widget.openAlert?.removeListener(_openAlert);
     unawaited(_clientSubscription?.cancel());
     _typingStopTimer?.cancel();
     _pendingAttachments.dispose();
@@ -442,6 +446,16 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
     _manualPickerOpen.dispose();
     _composerController.dispose();
     super.dispose();
+  }
+
+  void _openAlert() {
+    final id = widget.openAlert?.value;
+    if (!mounted || id == null || _locks?.enabled(id) == true) return;
+    _selectContext(null);
+    final index = _conversations.indexWhere(
+      (room) => room.id == id && room.membership == MatrixRoomMembership.joined,
+    );
+    if (index >= 0) unawaited(_openConversation(index));
   }
 
   Future<void> _openConversation(int index) async {

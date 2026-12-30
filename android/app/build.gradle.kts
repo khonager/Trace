@@ -70,3 +70,11 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Keep the Android Tink implementation already used by secure storage.
+    implementation("org.unifiedpush.android:connector:3.1.2") {
+        exclude(group = "com.google.crypto.tink", module = "tink")
+    }
+    implementation("com.google.crypto.tink:tink-android:1.23.0")
+}

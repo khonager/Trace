@@ -1,3 +1,4 @@
+import 'package:trace/features/notifications/matrix_alerts.dart';
 import 'package:trace/core/widgets/profile_picture_viewer.dart';
 import 'package:trace/features/lock/hidden_chats.dart';
 import 'package:trace/features/lock/lock_widgets.dart';
@@ -68,6 +69,10 @@ class SettingsPage extends StatelessWidget {
           _AppearanceCard(settings: appearance),
           const SizedBox(height: 12),
         ],
+        if (account != null &&
+            MatrixAlerts.supported &&
+            controller?.client is AlertClient)
+          AlertSettings(alerts: (controller!.client as AlertClient).alerts),
         if (account == null)
           const Text(
             'Account, privacy, notifications, and experiments will live here.',
