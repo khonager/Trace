@@ -1,5 +1,6 @@
 import 'package:trace/features/chat/application/live_draft.dart';
 import 'matrix_live_draft.dart';
+import 'dm_dispatch_client.dart';
 import 'sent_images.dart';
 import 'package:trace/core/matrix/original_attachment.dart';
 import 'package:trace/features/notifications/matrix_alerts.dart';
@@ -21,7 +22,7 @@ matrix.Client createMatrixDartClient({
   required matrix.DatabaseApi database,
   String clientName = 'Trace',
 }) {
-  return matrix.Client(
+  return DmDispatchClient(
     clientName,
     database: database,
     importantStateEvents: {roomPack, oldRoomPack},
@@ -348,6 +349,10 @@ final class MatrixDartClientAdapter
       throw Exception(
         'No eligible device for this encrypted chat. Check membership and device verification, then retry.',
       );
+    }
+    final client = _client;
+    if (client is DmDispatchClient) {
+      await client.prepareDm(room, devices);
     }
   }
 
