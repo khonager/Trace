@@ -110,6 +110,24 @@ class _Keys implements crypto.KeyManager {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('closing before a delayed key and reopening retries recovery', () async {
+    final receiver = _Recipient();
+    final room = receiver.room..membership = m.Membership.join;
+    final keys = receiver.encryption.keyManager;
+    final adapter = MatrixDartClientAdapter(receiver);
+    addTearDown(adapter.close);
+    final first = await adapter.openTimeline(room.id);
+    await Future<void>.delayed(Duration.zero);
+    expect(keys.calls, ['backup', 'peer']);
+    await first.close();
+    keys.available = true;
+    room.onSessionKeyReceived.add('fixture-session');
+    await Future<void>.delayed(Duration.zero);
+    final reopened = await adapter.openTimeline(room.id);
+    await Future<void>.delayed(Duration.zero);
+    expect(reopened.current.map((e) => e.body), ['fixture', 'fixture']);
+    expect(keys.calls.where((call) => call == 'peer'), hasLength(1));
+  });
   for (final backup in [false, true]) {
     test(
       'invite then join, backup=$backup, key arrival refreshes both events once',

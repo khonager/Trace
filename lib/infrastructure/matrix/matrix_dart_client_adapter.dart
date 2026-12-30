@@ -1708,8 +1708,9 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
   }
 
   Future<void> autoRequestMissingKeys({bool verified = false}) async {
-    if (verified && !_timeline.room.client.isUnknownSession)
+    if (verified && !_timeline.room.client.isUnknownSession) {
       _keyAttempts.clear();
+    }
     try {
       await _recover(automatic: true);
     } catch (_) {
