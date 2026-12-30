@@ -2,6 +2,7 @@ name: Android alert qualification
 on:
   push:
     branches: [qa/trace-android-alerts]
+    paths: ['android/**']
 permissions:
   contents: read
 jobs:

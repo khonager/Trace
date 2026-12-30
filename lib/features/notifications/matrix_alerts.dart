@@ -99,7 +99,7 @@ class MatrixAlerts extends ChangeNotifier {
       if (!enabled) {
         status = 'Delivery changed. Reconnect your distributor.';
       }
-      await refresh();
+      await check();
     } catch (_) {
       status = 'Could not check notification settings.';
     }
@@ -275,6 +275,7 @@ class MatrixAlerts extends ChangeNotifier {
   }
 
   void close() {
+    if (_closed) return;
     _closed = true;
     _generation++;
     onTap = null;
@@ -296,14 +297,15 @@ class AlertSettings extends StatelessWidget {
             key: const Key('trace-alerts'),
             title: const Text('Background notifications'),
             subtitle: const Text(
-              'Android · UnifiedPush. Generic alerts for this account. Requires a compatible distributor and Matrix gateway.',
+              'Android · UnifiedPush. Requires a trusted distributor and Matrix gateway. Excludes muted and protected chats. Switching accounts turns alerts off.',
             ),
             value: alerts.enabled,
             onChanged: alerts.busy
                 ? null
                 : (value) => alerts.toggle(context, value),
           ),
-          if (alerts.busy) const LinearProgressIndicator(),
+          if (alerts.busy)
+            const ListTile(title: Text('Updating notification settings…')),
           if (alerts.status != null)
             ListTile(
               title: Text(alerts.status!),
