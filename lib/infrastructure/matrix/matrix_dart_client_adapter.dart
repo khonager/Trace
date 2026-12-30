@@ -299,6 +299,35 @@ final class MatrixDartClientAdapter
     return timeline;
   }
 
+  // The SDK filters devices when distributing Megolm keys, but it can
+  // still publish the event when only the sender's devices remain.
+  Future<void> _requireDmRecipient(matrix.Room room) async {
+    if (!room.encrypted) return;
+    if (!_client.encryptionEnabled) {
+      throw StateError('Encryption is not ready. Try again after sync.');
+    }
+    final peer = room.directChatMatrixID;
+    if (peer == null || peer == _client.userID) return;
+    await _client.userDeviceKeysLoading;
+    final known = _client.userDeviceKeys[peer];
+    // getUserDeviceKeys fetches missing lists itself. A cached empty or
+    // stale list needs an explicit refresh before the SDK can share keys.
+    if (known != null && (known.outdated || known.deviceKeys.isEmpty)) {
+      await _client.updateUserDeviceKeys(additionalUsers: {peer});
+    }
+    final devices = await room.getUserDeviceKeys();
+    if (room.membership != matrix.Membership.join ||
+        room.directChatMatrixID != peer ||
+        _client.userDeviceKeys[peer]?.outdated != false ||
+        !devices.any(
+          (d) => d.userId == peer && d.isValid && d.encryptToDevice,
+        )) {
+      throw Exception(
+        'No eligible device for this encrypted chat. Check membership and device verification, then retry.',
+      );
+    }
+  }
+
   @override
   Future<void> sendText({
     required String roomId,
@@ -309,6 +338,7 @@ final class MatrixDartClientAdapter
     final replyTo = replyToEventId == null
         ? null
         : await room.getEventById(replyToEventId);
+    await _requireDmRecipient(room);
     await room.sendTextEvent(
       body,
       txid: 'trace-${DateTime.now().microsecondsSinceEpoch}',
@@ -323,7 +353,9 @@ final class MatrixDartClientAdapter
     required String eventId,
     required String body,
   }) async {
-    await _room(roomId).sendTextEvent(
+    final room = _room(roomId);
+    await _requireDmRecipient(room);
+    await room.sendTextEvent(
       body,
       editEventId: eventId,
       txid: 'trace-edit-${DateTime.now().microsecondsSinceEpoch}',
@@ -483,6 +515,7 @@ final class MatrixDartClientAdapter
         (!_client.fileEncryptionEnabled || !_client.encryptionEnabled)) {
       throw StateError('Encryption is not ready. Try again after sync.');
     }
+    await _requireDmRecipient(target);
     final file = matrix.MatrixFile.fromMimeType(
       bytes: bytes,
       name: name,
@@ -741,7 +774,7 @@ final class MatrixDartClientAdapter
         'another app.',
       );
     }
-    await _requestMissingKeysForOpenTimelines();
+    await _requestMissingKeysForOpenTimelines(verified: true);
   }
 
   bool get _ownDeviceCrossSigned =>
@@ -922,15 +955,19 @@ final class MatrixDartClientAdapter
     final verification = _MatrixDartVerification(
       request,
       onClose: (verification) => _verifications.remove(verification),
-      onVerified: _requestMissingKeysForOpenTimelines,
+      onVerified: () => _requestMissingKeysForOpenTimelines(verified: true),
     );
     _verifications.add(verification);
     return verification;
   }
 
-  Future<void> _requestMissingKeysForOpenTimelines() async {
+  Future<void> _requestMissingKeysForOpenTimelines({
+    bool verified = false,
+  }) async {
     await Future.wait(
-      _timelines.values.map((timeline) => timeline.autoRequestMissingKeys()),
+      _timelines.values.map(
+        (timeline) => timeline.autoRequestMissingKeys(verified: verified),
+      ),
     );
   }
 
@@ -1670,7 +1707,9 @@ final class _MatrixDartTimeline implements MatrixTimelinePort {
     return true;
   }
 
-  Future<void> autoRequestMissingKeys() async {
+  Future<void> autoRequestMissingKeys({bool verified = false}) async {
+    if (verified && !_timeline.room.client.isUnknownSession)
+      _keyAttempts.clear();
     try {
       await _recover(automatic: true);
     } catch (_) {

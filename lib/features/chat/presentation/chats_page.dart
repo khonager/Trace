@@ -659,6 +659,7 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
       final roomId = _conversations[_activeConversation].id;
       _typingStopTimer?.cancel();
       unawaited(client.setTyping(roomId, false).catchError((_) {}));
+      final original = _composerController.value;
       _drafts.remove(roomId);
       _composerController.clear();
       try {
@@ -673,8 +674,15 @@ class _ChatsPageState extends State<ChatsPage> with TickerProviderStateMixin {
         });
       } catch (error) {
         if (!mounted) return;
-        _live.stop();
-        _composerController.text = body;
+        final sameRoom =
+            _conversations.isNotEmpty &&
+            _conversations[_activeConversation].id == roomId;
+        if (sameRoom && _composerController.text.isEmpty) {
+          _live.stop();
+          _composerController.value = original;
+        } else if (!sameRoom && (_drafts[roomId] ?? '').isEmpty) {
+          _drafts[roomId] = original.text;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
