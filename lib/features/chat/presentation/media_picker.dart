@@ -3,6 +3,7 @@ part of 'chats_page.dart';
 class _MediaSearchSheet extends StatefulWidget {
   const _MediaSearchSheet({
     required this.mediaSearch,
+    required this.openStudio,
     required this.initialText,
     required this.replaceable,
     required this.client,
@@ -14,6 +15,7 @@ class _MediaSearchSheet extends StatefulWidget {
   final String initialText, room;
   final MatrixClientPort client;
   final MediaSearchPort mediaSearch;
+  final ValueChanged<String>? openStudio;
   final MediaFavoriteStore favoriteStore;
   final bool Function() replaceable;
   final AppearanceSettings? settings;
@@ -56,6 +58,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     final saved = widget.settings?.mediaProvider;
     if (saved == 'klipy' || saved == 'matrix') _source = saved!;
     _board = _newBoard();
+    if (_source == 'klipy') unawaited(_readKey(restoring: true));
     _restore();
   }
 
@@ -66,15 +69,23 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         if (mounted) setState(() => _saved.putIfAbsent(k, () => items));
       } catch (_) {}
     }
-    if (_source == 'klipy') await _readKey();
   }
 
-  Future<void> _readKey() async {
+  Future<void> _readKey({bool restoring = false}) async {
     final board = _board;
+    var value = '';
     try {
-      final value = await traceSecureStorage.read(key: _credential);
-      if (mounted && board == _board && value != null) _useKey(value);
-    } catch (_) {}
+      value = await traceSecureStorage.read(key: _credential) ?? '';
+    } catch (_) {
+      // A locked store must not strand the picker on an unusable source.
+    }
+    if (!mounted || board != _board) return;
+    if (KlipySearch(value).isConfigured) {
+      _useKey(value);
+    } else if (restoring) {
+      // Manual fallback only. Do not re-enable background recommendations.
+      _choose('primary', persist: false);
+    }
   }
 
   void _useKey(String value) {
@@ -85,7 +96,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     });
   }
 
-  void _choose(String? value) {
+  void _choose(String? value, {bool persist = true}) {
     if (value == null || value == _source) return;
     setState(() {
       _board.dispose();
@@ -94,7 +105,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       _filter = 'All';
       _board = _newBoard();
     });
-    widget.settings?.selectMediaProvider(value);
+    if (persist) widget.settings?.selectMediaProvider(value);
     if (value == 'klipy') unawaited(_readKey());
   }
 
@@ -152,7 +163,9 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
       } else {
         await traceSecureStorage.write(key: _credential, value: result);
       }
-      if (mounted) _useKey(result);
+      if (!mounted) return;
+      _useKey(result);
+      if (result.isEmpty) _choose('primary', persist: false);
     } catch (_) {
       _notice('Secure storage is unavailable. Key not changed.');
     }
@@ -384,7 +397,11 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
                       items: [
                         DropdownMenuItem(
                           value: 'primary',
-                          child: Text(_giphy ? 'GIPHY' : 'Web search'),
+                          child: Text(
+                            _giphy || widget.openStudio != null
+                                ? 'GIPHY'
+                                : 'Web search',
+                          ),
                         ),
                         const DropdownMenuItem(
                           value: 'klipy',
@@ -518,6 +535,21 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
         itemBuilder: (_, i) => _tile(matches[i], MediaSearchKind.sticker),
       );
     }
+    final studio = widget.openStudio;
+    if (_source == 'primary' && studio != null) {
+      return _MediaSearchMessage(
+        icon: Icons.gif_box_outlined,
+        title: 'GIPHY Studio',
+        body: 'Choose GIFs or stickers in Studio. Edit your search there.',
+        action: TextButton(
+          onPressed: () {
+            studio(_query.text);
+            Navigator.pop(context);
+          },
+          child: const Text('Open GIPHY Studio'),
+        ),
+      );
+    }
     if (!_board.provider.isConfigured && !_favorites) {
       return _MediaSearchMessage(
         icon: Icons.settings_outlined,
@@ -526,7 +558,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             : 'Media search is not configured',
         body: _source == 'klipy'
             ? 'Use your KLIPY app key for GIFs and stickers.'
-            : 'Select KLIPY or Matrix packs instead.',
+            : 'GIPHY search is unavailable in this build. Try Matrix packs.',
         action: _source == 'klipy'
             ? TextButton(onPressed: _keyDialog, child: const Text('Add key'))
             : null,

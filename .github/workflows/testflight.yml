@@ -196,6 +196,22 @@ jobs:
           plutil -replace testFlightInternalTestingOnly -bool YES "$HOME/export_options.plist"
           plutil -replace manageAppVersionAndBuildNumber -bool NO "$HOME/export_options.plist"
 
+      # The current internal-only TestFlight distribution was confirmed by
+      # the owner to require no encryption documentation. Do not copy this
+      # setting to a public/App Store build without reassessing its scope.
+      - name: Apply internal TestFlight export compliance metadata
+        run: |
+          [[ $(plutil -extract testFlightInternalTestingOnly raw "$HOME/export_options.plist") == true ]]
+          python3 - <<'PY'
+          import pathlib, plistlib
+          plist = pathlib.Path("ios/Runner/Info.plist")
+          data = plistlib.loads(plist.read_bytes())
+          if data.get("ITSEncryptionExportComplianceCode") or data.get("ITSAppUsesNonExemptEncryption") is True:
+              raise SystemExit("Review changed encryption compliance metadata before using the internal-testing declaration")
+          data["ITSAppUsesNonExemptEncryption"] = False
+          plist.write_bytes(plistlib.dumps(data, sort_keys=False))
+          PY
+
       - name: Archive and export signed Runner
         run: |
           flutter build ipa --target=lib/main.dart --dart-define-from-file=.github-build-defines.json --release --no-tree-shake-icons \
@@ -224,6 +240,8 @@ jobs:
           import os, pathlib, plistlib
           tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
           info = plistlib.loads((tmp / 'verified/Payload/Runner.app/Info.plist').read_bytes())
+          if info.get('ITSAppUsesNonExemptEncryption') is not False:
+              raise SystemExit('Internal TestFlight export compliance metadata is missing')
           if info.get('FlutterDeepLinkingEnabled') is not False:
               raise SystemExit('Flutter must not route SSO callbacks as pages')
           print('Verified signed trace callback scheme and app_links routing')
