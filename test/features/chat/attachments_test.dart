@@ -171,79 +171,89 @@ void main() {
     },
   );
   for (final sticker in [false, true]) {
-    testWidgets('GIPHY replaces unconfigured KLIPY and sends $sticker', (
-      tester,
-    ) async {
-      SharedPreferences.setMockInitialValues({});
-      FlutterSecureStorage.setMockInitialValues({});
-      final settings = AppearanceSettings()..selectMediaProvider('klipy');
-      addTearDown(settings.dispose);
-      final client = _AttachmentClient();
-      final requests = <String>[];
-      final httpClient = MockClient((r) async {
-        if (r.url.host == 'media.giphy.com') {
-          return http.Response.bytes(
-            _testGif,
+    testWidgets(
+      'direct GIPHY sends once, including stale KLIPY fallback $sticker',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        FlutterSecureStorage.setMockInitialValues({});
+        final settings = AppearanceSettings();
+        if (sticker) settings.selectMediaProvider('klipy');
+        addTearDown(settings.dispose);
+        final client = _AttachmentClient();
+        final requests = <String>[];
+        final httpClient = MockClient((r) async {
+          if (r.url.host == 'media.giphy.com') {
+            return http.Response.bytes(
+              _testGif,
+              200,
+              headers: {'content-type': 'image/gif'},
+            );
+          }
+          final kind = r.url.pathSegments[1];
+          requests.add('$kind/${r.url.queryParameters['q']}');
+          final id = kind == 'stickers' ? 'wave-sticker' : 'wave';
+          final image = {'url': 'https://media.giphy.com/$id.gif'};
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'id': id,
+                  'title': 'A wave',
+                  'images': {'original': image, 'fixed_width_small': image},
+                },
+              ],
+            }),
             200,
-            headers: {'content-type': 'image/gif'},
           );
-        }
-        final kind = r.url.pathSegments[1];
-        requests.add('$kind/${r.url.queryParameters['q']}');
-        final id = kind == 'stickers' ? 'wave-sticker' : 'wave';
-        final image = {'url': 'https://media.giphy.com/$id.gif'};
-        return http.Response(
-          jsonEncode({
-            'data': [
-              {
-                'id': id,
-                'title': 'A wave',
-                'images': {'original': image, 'fixed_width_small': image},
-              },
-            ],
-          }),
-          200,
-        );
-      });
-      await _openChat(
-        tester,
-        client: client,
-        picker: () async => null,
-        settings: settings,
-        mediaSearch: ConfiguredMediaSearchClient(
-          giphy: GiphyMediaSearchClient(
-            apiKey: 'fixture',
-            httpClient: httpClient,
+        });
+        await _openChat(
+          tester,
+          client: client,
+          picker: () async => null,
+          settings: settings,
+          mediaSearch: ConfiguredMediaSearchClient(
+            giphy: GiphyMediaSearchClient(
+              apiKey: 'fixture',
+              httpClient: httpClient,
+            ),
           ),
-        ),
-      );
-      final draft = find.byKey(const Key('message-composer-room-1'));
-      await tester.enterText(draft, 'Test');
-      await _chooseComposerAction(tester, 'GIFs & stickers');
-      expect(find.textContaining('Tap a result to send'), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const Key('media-search-gif')),
-        'Random',
-      );
-      expect(requests, isEmpty);
-      await tester.tap(find.byKey(const Key('media-search-submit')));
-      await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
-      expect(requests, unorderedEquals(['gifs/Random', 'stickers/Random']));
-      final tile = find.byKey(
-        Key(
-          sticker
-              ? 'media-search-result-wave-sticker'
-              : 'media-search-result-wave',
-        ),
-      );
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('send-reviewed-media')), findsNothing);
-      expect(client.sentName, sticker ? 'sticker-A-wave.gif' : 'A-wave.gif');
-      expect(tester.widget<TextField>(draft).controller!.text, isEmpty);
-      expect(settings.mediaProvider, 'klipy');
-    });
+        );
+        final draft = find.byKey(const Key('message-composer-room-1'));
+        await tester.enterText(draft, 'Test');
+        await _chooseComposerAction(tester, 'GIFs & stickers');
+        expect(find.textContaining('Tap a result to send'), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const Key('media-search-gif')),
+          'Random',
+        );
+        if (sticker) {
+          expect(requests, isEmpty);
+        } else {
+          expect(requests, unorderedEquals(['gifs/Test', 'stickers/Test']));
+          requests.clear();
+        }
+        await tester.tap(find.byKey(const Key('media-search-submit')));
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pumpAndSettle();
+        expect(requests, unorderedEquals(['gifs/Random', 'stickers/Random']));
+        final tile = find.byKey(
+          Key(
+            sticker
+                ? 'media-search-result-wave-sticker'
+                : 'media-search-result-wave',
+          ),
+        );
+        final tap = tester.widget<InkWell>(tile).onTap!;
+        tap();
+        tap();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('send-reviewed-media')), findsNothing);
+        expect(client.sendCount, 1);
+        expect(client.sentName, sticker ? 'sticker-A-wave.gif' : 'A-wave.gif');
+        expect(tester.widget<TextField>(draft).controller!.text, isEmpty);
+        expect(settings.mediaProvider, sticker ? 'klipy' : 'primary');
+      },
+    );
   }
   for (final sticker in [false, true]) {
     testWidgets(
@@ -1382,6 +1392,7 @@ final class _DialClient extends _AttachmentClient implements CallingClientPort {
 
 class _AttachmentClient implements MatrixClientPort {
   Completer<void>? pendingSend;
+  int sendCount = 0;
   bool failSend = false;
   String room = 'room-1';
   Stream<MatrixClientSnapshot> updates = const Stream.empty();
@@ -1431,6 +1442,7 @@ class _AttachmentClient implements MatrixClientPort {
     required Uint8List bytes,
     required String mimeType,
   }) async {
+    sendCount++;
     if (failSend) throw Exception('Synthetic upload failed');
     await pendingSend?.future;
     sentName = name;

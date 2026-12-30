@@ -586,7 +586,7 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
             studio(_query.text);
             Navigator.pop(context);
           },
-          child: const Text('Open GIPHY Studio'),
+          child: const Text('Search GIPHY'),
         ),
       );
     }
@@ -631,8 +631,9 @@ class _MediaSearchSheetState extends State<_MediaSearchSheet> {
     };
     for (var i = 0; lists.values.any((items) => i < items.length); i++) {
       for (final entry in lists.entries) {
-        if (i < entry.value.length)
+        if (i < entry.value.length) {
           entries.add((kind: entry.key, item: entry.value[i]));
+        }
       }
     }
     return GridView.builder(

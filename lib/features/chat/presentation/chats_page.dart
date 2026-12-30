@@ -5154,7 +5154,9 @@ class _MessageComposerState extends State<_MessageComposer>
                                     Icon(_composerActionIcon(action), size: 20),
                                     const SizedBox(width: 12),
                                     Expanded(
-                                      child: action == ComposerAction.studio
+                                      child:
+                                          action == ComposerAction.studio ||
+                                              action == ComposerAction.gifSearch
                                           ? Column(
                                               mainAxisSize: MainAxisSize.min,
                                               crossAxisAlignment:
@@ -5164,7 +5166,10 @@ class _MessageComposerState extends State<_MessageComposer>
                                                   _composerActionLabel(action),
                                                 ),
                                                 Text(
-                                                  'Animate text · Emoji',
+                                                  action ==
+                                                          ComposerAction.studio
+                                                      ? 'Animate text · Emoji'
+                                                      : 'Search with draft',
                                                   style: Theme.of(
                                                     context,
                                                   ).textTheme.bodySmall,
