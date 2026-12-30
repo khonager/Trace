@@ -32,3 +32,19 @@ for _ in range(32):
    for error in ['Local session','Cannot open encrypted','Matrix.org discovery','Matrix.org server identity','Matrix.org app registration','Browser authorization','Secure storage unavailable','Could not start native','Could not open Android','Native client failed','Server timed out','Native session unavailable','Browser return failed']:
     if error in label:raise SystemExit('Stage: '+error)
 else:raise SystemExit('No confirmed browser handoff. Tapped='+str(tapped))
+
+# Return to the *warm* Activity with a deliberately invalid, synthetic callback.
+# This must reach Dart/native validation, reject the state/code, and unblock UI.
+# No real account, access token, valid authorization code, or password is used.
+adb('shell','am','start','-W','-a','android.intent.action.VIEW','-c','android.intent.category.BROWSABLE','-d','com.github.khonager.trace:/login?code=synthetic','-p','chat.trace.client')
+for _ in range(24):
+ time.sleep(2)
+ try:
+  adb('shell','uiautomator','dump','/sdcard/ui.xml')
+  nodes=list(ET.fromstring(adb('exec-out','cat','/sdcard/ui.xml')).iter('node'))
+ except Exception:continue
+ labels=' '.join(n.get('content-desc','')+' '+n.get('text','') for n in nodes)
+ if 'Browser return could not be verified' in labels and 'Continue to Matrix.org' in labels:
+  print('Warm callback delivered and invalid synthetic callback safely rejected; retry visible')
+  break
+else:raise SystemExit('Warm callback did not reach validated retry state')

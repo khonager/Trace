@@ -82,7 +82,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  if url.scheme()!="https" && !(cfg!(all(debug_assertions,target_os="linux")) && url.scheme()=="http" && url.host_str()==Some("127.0.0.1")){return Err("https".into())}
  if url.path()!="/"||url.query().is_some()||url.fragment().is_some()||!url.username().is_empty()||url.password().is_some(){return Err("origin".into())}
  let c=if op=="finish"{
- let (client,state,start,path)=PENDING.lock().unwrap().take().ok_or("expired")?;
+ stage("callback");let (client,state,start,path)=PENDING.lock().unwrap().take().ok_or("expired")?;
  if server!=API||path!=dir||start.elapsed().as_secs()>300{return Err("expired".into())}
  let u=callback(req["callback"].as_str().ok_or("callback")?,&state)?;
  stage("exchange");client.oauth().finish_login(u.into()).await?;
@@ -108,22 +108,23 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  stage("password");if server==API{return Err("Matrix.org requires browser sign-in".into())}c.matrix_auth().login_username(req["user"].as_str().ok_or("user")?,req["password"].as_str().ok_or("password")?).send().await?;
  }
  c};
- let identity=c.encryption().ed25519_key().await.ok_or("identity")?;
- if server==API{install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
- stage("identity");let owner=c.whoami().await?;
+ stage("identity");let identity=c.encryption().ed25519_key().await.ok_or("identity")?;
+ let owner=c.whoami().await?;
  if Some(owner.user_id.as_ref())!=c.user_id()||owner.device_id.as_deref()!=c.device_id(){return Err("mismatch".into())}
- stage("sync");c.encryption().wait_for_e2ee_initialization_tasks().await;
- sync(&c).await?;
+ // Save the validated session before loading rooms. Encryption verification and
+ // backup gates on timeline, send, and restore remain unchanged.
  if op=="open"||op=="finish"{
  stage("save");persist(&c,&server,&dir,&cipher,&identity)?;
  }
+ if server==API{stage("save");install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
  let id=c.user_id().ok_or("identity")?.to_string();
  *slot=Some(Session{client:c,room:None});
  return Ok(json!(id))
  }
  let Session{client:c,room}=slot.as_mut().ok_or("closed")?;
  if op=="rooms"{
- sync(c).await?;
+ stage("sync");c.encryption().wait_for_e2ee_initialization_tasks().await;
+ sync(c).await?;stage("rooms");
  let mut list=vec![];
  for r in c.joined_rooms(){
  if r.latest_encryption_state().await?.is_encrypted(){
@@ -185,9 +186,9 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let output=std::thread::Builder::new().stack_size(16*1024*1024).spawn(move||std::panic::catch_unwind(||->Result<Value>{
  let request:Value=serde_json::from_slice(&bytes)?;
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
- let auth=matches!(request["op"].as_str(),Some("begin"|"open"));
+ let auth=matches!(request["op"].as_str(),Some("begin"|"open"|"finish"|"resume"|"rooms"));
  RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
- let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":"timeout"}))}}else{handle(&mut slot,request).await};
+ let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
  Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);

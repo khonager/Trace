@@ -35,6 +35,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       password = TextEditingController(),
       secret = TextEditingController(),
       draft = TextEditingController();
+  final appLinks = AppLinks();
   final keys = RustDeviceKeys(
     (k) => traceSecureStorage.read(key: k),
     (k, v) => traceSecureStorage.write(key: k, value: v),
@@ -42,7 +43,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   late RustSandbox sdk;
   List rooms = [];
   List<MatrixMessage> rows = [];
-  String page = 'startup', error = '', title = '';
+  String page = 'startup', error = '', title = '', progress = '';
   bool busy = false, active = true, polling = false;
   Timer? timer;
   @override
@@ -56,6 +57,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final root = (await getApplicationSupportDirectory()).path;
     sdk = RustSandbox('libtrace_sandbox.so', keys.unlock, root);
     if (await File('$root/trace-rust-v3/auth.v1').exists()) {
+      reportProgress('Restoring your encrypted session…');
       await sdk.initialize();
       await list();
     } else {
@@ -68,6 +70,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     setState(() {
       busy = true;
       error = '';
+      progress = '';
     });
     try {
       await task();
@@ -83,25 +86,32 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           busy = false;
+          progress = '';
         });
       }
     }
+  }
+
+  void reportProgress(String text) {
+    if (mounted) setState(() => progress = text);
   }
 
   String loginError = 'Check the server and username.';
   bool hosted = true;
   Completer<Uri>? pending;
   Future<void> browser() async {
+    reportProgress('Opening secure storage…');
     loginError = 'Secure storage unavailable. Unlock your phone and retry.';
     if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
     }
     loginError = 'Could not start native sign-in.';
+    reportProgress('Connecting to Matrix.org…');
     final url = await sdk.begin();
     loginError = 'Could not open Android browser.';
     final response = Completer<Uri>();
     pending = response;
-    final sub = AppLinks().uriLinkStream.listen((uri) {
+    final sub = appLinks.uriLinkStream.listen((uri) {
       if (uri.scheme == 'com.github.khonager.trace' &&
           !uri.hasAuthority &&
           uri.path == '/login' &&
@@ -116,12 +126,15 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         throw StateError('browser');
       }
       loginError = 'Browser return failed. Retry sign-in.';
+      reportProgress('Waiting for you to finish in the browser…');
       final redirect = await response.future.timeout(
         const Duration(minutes: 5),
       );
       if (!redirect.hasScheme || redirect.queryParameters['error'] == 'access_denied') {
         throw SignInFailure('Sign-in cancelled.');
       }
+      pending = null;
+      reportProgress('Verifying browser return and saving your session…');
       await sdk.finish(redirect);
       page = 'rooms';
       await list();
@@ -181,8 +194,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> list() async {
-    rooms = await sdk.rooms();
     page = 'rooms';
+    reportProgress('Signed in. Loading encrypted chats…');
+    rooms = await sdk.rooms();
   }
 
   Future<void> enter(dynamic room) async {
@@ -301,7 +315,10 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            if (busy) const LinearProgressIndicator(),
+            if (busy) ...[
+              const LinearProgressIndicator(),
+              if (progress.isNotEmpty) Text(progress),
+            ],
             if (error.isNotEmpty) Text(error),
             if (page == 'chat') ...[
               Expanded(
