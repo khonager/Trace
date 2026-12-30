@@ -16,6 +16,11 @@ abstract interface class SandboxBackend {
   Future<void> close();
 }
 
+final class SignInFailure implements Exception {
+  SignInFailure(this.label);
+  final String label;
+}
+
 Object _invoke(String library, Map<String, Object> input) {
   final lib = DynamicLibrary.open(library);
   final call = lib
@@ -32,8 +37,25 @@ Object _invoke(String library, Map<String, Object> input) {
   try {
     final reply = call(p);
     try {
-      return jsonDecode(reply.toDartString()) ??
-          (throw StateError('Sandbox unavailable or locked'));
+      final data = jsonDecode(reply.toDartString());
+      if (data is Map) {
+        throw SignInFailure(const {
+              'storage': 'Local session storage unavailable.',
+              'client': 'Cannot open encrypted store or reach server.',
+              'discovery': 'Matrix.org discovery failed. Check your connection.',
+              'issuer': 'Matrix.org server identity check failed.',
+              'registration': 'Matrix.org app registration failed.',
+              'authorize': 'Browser authorization security check failed.',
+              'password': 'Password sign-in failed. Try browser sign-in.',
+              'exchange': 'Browser return failed. Start sign-in again.',
+              'identity': 'Could not verify the signed-in account.',
+              'sync': 'Initial encrypted sync failed.',
+              'save': 'Could not save the encrypted session.',
+              'timeout': 'Server timed out. Retry sign-in.',
+            }[data['failure']] ??
+            'Native session unavailable.');
+      }
+      return data ?? (throw SignInFailure('Native client failed.'));
     } finally {
       release(reply);
     }
