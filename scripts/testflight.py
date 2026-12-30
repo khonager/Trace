@@ -36,7 +36,7 @@ def internal(build):
 
 def main():
     apps = fetch("apps", **{"filter[bundleId]": "de.khonager.trace"})
-    if len(apps) != 1:
+    if len(apps) != 1 or apps[0]["id"] != "6852564378":
         sys.exit("No unique accessible App Store Connect record for de.khonager.trace.")
     version = os.environ["BUILD_NAME"]
     filters = {"filter[app]": apps[0]["id"], "filter[preReleaseVersion.platform]": "IOS",
@@ -48,9 +48,8 @@ def main():
             if attrs["expired"] or attrs["processingState"] not in ("VALID", "PROCESSING"):
                 continue
             print(f"Existing Trace {version} ({attrs['version']}) {attrs['processingState']}")
-            # Build 15.1 and earlier did not register the iOS SSO callback.
-            # Report their current distribution state but permit this upgrade.
-            if attrs["processingState"] == "VALID" and version == "0.1.0" and int(attrs["version"].split(".")[0]) <= 15:
+            # Existing builds through 37.1 predate strict DM key dispatch.
+            if attrs["processingState"] == "VALID" and version == "0.1.0" and tuple(map(int, attrs["version"].split("."))) <= (37, 1):
                 internal(build)
                 continue
             if attrs["processingState"] == "VALID" and internal(build):
@@ -58,7 +57,7 @@ def main():
                 return
             sys.exit("Review the current build in TestFlight before uploading another.")
         major = max([int(b["attributes"]["version"].split(".")[0]) for b in builds] + [0])
-        number = max(16, major + 1, int(os.environ["GITHUB_RUN_NUMBER"]), int(os.environ["BASE"]))
+        number = max(38, major + 1, int(os.environ["GITHUB_RUN_NUMBER"]), int(os.environ["BASE"]))
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"number={number}.{os.environ['GITHUB_RUN_ATTEMPT']}", file=out)
         return
@@ -73,7 +72,8 @@ def main():
             if state == "VALID":
                 if internal(build):
                     return
-                sys.exit("Check export compliance and internal group assignment in TestFlight.")
+                if _ >= 10:
+                    sys.exit("Check export compliance and internal group assignment in TestFlight.")
             if state in ("FAILED", "INVALID"):
                 sys.exit("Apple could not process this build.")
         time.sleep(30)
