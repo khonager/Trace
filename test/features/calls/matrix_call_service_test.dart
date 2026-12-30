@@ -76,8 +76,9 @@ void main() {
     expect(service.current?.canAnswer, true);
     final done = Completer<void>();
     service.addListener(() {
-      if (service.current == null && !service.busy && !done.isCompleted)
+      if (service.current == null && !service.busy && !done.isCompleted) {
         done.complete();
+      }
     });
     await done.future.timeout(const Duration(seconds: 3));
     expect(session.declines, 1);
