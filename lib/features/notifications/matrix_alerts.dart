@@ -40,16 +40,20 @@ Future<bool> discoverGateway(Uri url, http.Client httpClient) async {
       .send(http.Request('GET', url)..followRedirects = false)
       .timeout(const Duration(seconds: 8));
   if (response.statusCode != 200) return false;
-  final bytes = await response.stream
-      .take(1)
-      .first
-      .timeout(const Duration(seconds: 5));
+  final bytes = <int>[];
+  await for (final chunk in response.stream.timeout(
+    const Duration(seconds: 5),
+  )) {
+    if (bytes.length + chunk.length > 4096) return false;
+    bytes.addAll(chunk);
+  }
   return bytes.length <= 4096 &&
       jsonDecode(utf8.decode(bytes))['unifiedpush']?['gateway'] == 'matrix';
 }
 
 class MatrixAlerts extends ChangeNotifier {
-  MatrixAlerts(this.client);
+  MatrixAlerts(this.client, {this.gatewayCheck = discoverGateway});
+  final Future<bool> Function(Uri, http.Client) gatewayCheck;
   final m.Client client;
   static const app = 'chat.trace.client.unifiedpush';
   static const _channel = MethodChannel('chat.trace/alerts');
@@ -106,8 +110,9 @@ class MatrixAlerts extends ChangeNotifier {
     if (!enabled || _closed) return;
     try {
       final target = await _native<String>('rooms', {'rooms': rooms});
-      if (target != null && enabled && !_closed && rooms.contains(target))
+      if (target != null && enabled && !_closed && rooms.contains(target)) {
         onTap?.call(target);
+      }
     } catch (_) {
       status = 'Could not refresh notification settings.';
     }
@@ -234,7 +239,7 @@ class MatrixAlerts extends ChangeNotifier {
       if (approved != true || !valid()) return;
       final httpClient = http.Client();
       try {
-        if (!await discoverGateway(gateway, httpClient)) {
+        if (!await gatewayCheck(gateway, httpClient)) {
           throw StateError('Unsupported gateway');
         }
       } finally {

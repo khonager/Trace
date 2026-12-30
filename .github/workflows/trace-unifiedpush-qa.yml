@@ -21,4 +21,66 @@ jobs:
           flutter-version: '3.41.9'
           cache: true
       - run: flutter pub get --enforce-lockfile
-      - run: flutter build apk --debug --target-platform android-arm64
+      - name: Inject synthetic push fixture into CI debug sources only
+        run: |
+          set -eu
+          dir=android/app/src/debug/kotlin/chat/trace/client
+          mkdir -p "$dir"
+          sed -i 's#</manifest>#<application><activity android:name=".AlertFixture" android:exported="true"/></application></manifest>#' android/app/src/debug/AndroidManifest.xml
+          sed -i '/class TracePush : PushService() {/a\    fun attachFixture(c: Context) { attachBaseContext(c) }' android/app/src/main/kotlin/chat/trace/client/TracePush.kt
+          cat > "$dir/AlertFixture.kt" <<'EOF'
+          package chat.trace.client
+          import android.app.Activity
+          import android.os.Bundle
+          import android.app.NotificationManager
+          import org.unifiedpush.android.connector.data.PushMessage
+          class AlertFixture : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val service = TracePush()
+                  service.attachFixture(this)
+                  val prefs = getSharedPreferences("trace-delivery", MODE_PRIVATE)
+                  val room = java.security.MessageDigest.getInstance("SHA-256").digest("fixture!allowed".toByteArray()).joinToString("") { "%02x".format(it) }
+                  prefs.edit().clear().putString("id","fixture").putStringSet("rooms",setOf(room)).commit()
+                  val manager = getSystemService(NotificationManager::class.java)
+                  fun send(id:String, room:String, instance:String="fixture"){
+                      val data=org.json.JSONObject().put("notification",org.json.JSONObject().put("event_id","$"+id).put("room_id",room))
+                      service.onMessage(PushMessage(data.toString().toByteArray(),false),instance)
+                  }
+                  send("first","!blocked")
+                  send("first","!allowed","wrong")
+                  check(!prefs.contains("nonce"))
+                  send("first","!allowed")
+                  val nonce = checkNotNull(prefs.getString("nonce",null))
+                  send("first","!allowed")
+                  check(nonce == prefs.getString("nonce",null))
+                  check(manager.activeNotifications.any { it.id == 417 && it.notification.extras.getCharSequence("android.text")=="New activity" })
+                  android.util.Log.i("TraceFixture","GENERIC_DELIVERY_OK")
+                  finish()
+              }
+          }
+          EOF
+      - run: flutter build apk --debug --target-platform android-x64
+      - name: Enable KVM for disposable emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install -g build/app/outputs/flutter-apk/app-debug.apk
+            adb shell am start -W -n chat.trace.client/.AlertFixture
+            sleep 3
+            adb logcat -d -s TraceFixture:I | grep GENERIC_DELIVERY_OK
+            adb shell cmd statusbar expand-notifications
+            sleep 2
+            adb exec-out screencap -p > alert.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-android-alert
+          path: alert.png
+          retention-days: 7
