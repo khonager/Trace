@@ -1,0 +1,33 @@
+name: Trace push capabilities
+on:
+  push:
+    branches: [check/trace-push-platforms]
+permissions: {}
+jobs:
+  presence:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check known configuration names and Trace profile capability
+        env:
+          TRACE_PUSH_GATEWAY_URL: ${{ secrets.TRACE_PUSH_GATEWAY_URL != '' }}
+          TRACE_MATRIX_PUSH_GATEWAY: ${{ secrets.TRACE_MATRIX_PUSH_GATEWAY != '' }}
+          MATRIX_PUSH_GATEWAY_URL: ${{ secrets.MATRIX_PUSH_GATEWAY_URL != '' }}
+          TRACE_FCM_PROJECT_ID: ${{ secrets.TRACE_FCM_PROJECT_ID != '' }}
+          TRACE_GOOGLE_SERVICES_JSON: ${{ secrets.TRACE_GOOGLE_SERVICES_JSON != '' }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID != '' }}
+          TRACE_APNS_KEY_ID: ${{ secrets.TRACE_APNS_KEY_ID != '' }}
+          APNS_KEY_ID: ${{ secrets.APNS_KEY_ID != '' }}
+          TRACE_UNIFIEDPUSH_GATEWAY: ${{ secrets.TRACE_UNIFIEDPUSH_GATEWAY != '' }}
+          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, base64, plistlib
+          for name in 'TRACE_PUSH_GATEWAY_URL TRACE_MATRIX_PUSH_GATEWAY MATRIX_PUSH_GATEWAY_URL TRACE_FCM_PROJECT_ID TRACE_GOOGLE_SERVICES_JSON GOOGLE_SERVICES_JSON FIREBASE_PROJECT_ID TRACE_APNS_KEY_ID APNS_KEY_ID TRACE_UNIFIEDPUSH_GATEWAY'.split():
+              print(name, os.environ[name])
+          if os.environ.get('PROFILE'):
+              data = subprocess.run(['openssl','cms','-verify','-inform','DER','-noverify'], input=base64.b64decode(os.environ['PROFILE']),capture_output=True,check=True).stdout
+              ent = plistlib.loads(data)['Entitlements']
+              print('Trace profile', ent.get('application-identifier','').endswith('.de.khonager.trace'))
+              print('APNs production', ent.get('aps-environment')=='production')
+          PY
