@@ -120,13 +120,43 @@ class DmDispatchClient extends m.Client {
   }
 
   @override
+  Future<void> sendToDeviceEncrypted(
+    List<m.DeviceKeys> devices,
+    String type,
+    Map<String, dynamic> message, {
+    String? messageId,
+    bool onlyVerified = false,
+  }) async {
+    final history = Zone.current[_history];
+    if (history is VerifiedTransfer && type == m.EventTypes.ForwardedRoomKey) {
+      if (devices.length != 1 ||
+          !identical(devices.single, history.request.requestingDevice) ||
+          history.trust != HistoryTrust.verified ||
+          history.expected != null) {
+        throw _Incomplete();
+      }
+      messageId = generateUniqueTransactionId();
+      history.expected = messageId;
+    }
+    return super.sendToDeviceEncrypted(
+      devices,
+      type,
+      message,
+      messageId: messageId,
+      onlyVerified: onlyVerified,
+    );
+  }
+
+  @override
   Future<void> sendToDevice(
     String eventType,
     String txnId,
     Envelopes messages,
   ) async {
     final history = Zone.current[_history];
-    if (history is VerifiedTransfer && eventType == m.EventTypes.Encrypted) {
+    if (history is VerifiedTransfer &&
+        eventType == m.EventTypes.Encrypted &&
+        history.expected == txnId) {
       return history.submit(txnId, messages);
     }
     final check = Zone.current[_dispatch];
@@ -194,6 +224,7 @@ class VerifiedTransfer implements HistoryTransfer {
   final DmDispatchClient client;
   final crypto.RoomKeyRequest request;
   final String? source, account, device, curve, signing;
+  String? expected;
   String? _transaction;
   Envelopes? _sealed;
   bool _sent = false;
@@ -213,8 +244,9 @@ class VerifiedTransfer implements HistoryTransfer {
         request.requestingDevice.userId != account ||
         request.sender != account ||
         !client.encryptionEnabled ||
-        request.room.membership != m.Membership.join)
+        request.room.membership != m.Membership.join) {
       return HistoryTrust.revoked;
+    }
     final list = client.userDeviceKeys[account];
     final current = list?.deviceKeys[device];
     if (current == null ||
@@ -222,8 +254,9 @@ class VerifiedTransfer implements HistoryTransfer {
         current.blocked ||
         !current.isValid ||
         current.curve25519Key != curve ||
-        current.ed25519Key != signing)
+        current.ed25519Key != signing) {
       return HistoryTrust.revoked;
+    }
     if (list!.outdated || !current.verified) return HistoryTrust.waiting;
     return HistoryTrust.verified;
   }
@@ -233,8 +266,9 @@ class VerifiedTransfer implements HistoryTransfer {
     _sealed = null;
     final r = request.request;
     r.canceled = true;
-    if (identical(request.keyManager.incomingShareRequests[r.requestId], r))
+    if (identical(request.keyManager.incomingShareRequests[r.requestId], r)) {
       request.keyManager.incomingShareRequests.remove(r.requestId);
+    }
   }
 
   @override
@@ -262,8 +296,9 @@ class VerifiedTransfer implements HistoryTransfer {
         ciphertext is! Map ||
         ciphertext.length != 1 ||
         ciphertext[curve] is! Map ||
-        _sent)
+        _sent) {
       throw StateError('History transfer unavailable');
+    }
     _transaction = tx;
     _sealed = messages;
     // The Client queue replays unconditionally. Use the same SDK transport

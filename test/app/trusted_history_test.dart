@@ -20,6 +20,34 @@ class _Job implements HistoryTransfer {
 }
 
 void main() {
+  test('restart requires a fresh Matrix request and fresh trust', () async {
+    final original = _Job();
+    final before = HistoryBatch(() {});
+    before.add(original);
+    before.close();
+    expect(original.cancelled, true);
+    final after = HistoryBatch(() {});
+    await after.resume();
+    expect(after.count, 0);
+    final renewed = _Job();
+    after.add(renewed);
+    expect(renewed.attempts, 0);
+    renewed.trust = HistoryTrust.verified;
+    await after.resume();
+    expect(renewed.attempts, 1);
+    expect(original.attempts, 0);
+  });
+  test('revoked request never delays eligible requests', () async {
+    final q = HistoryBatch(() {});
+    final other = _Job()..trust = HistoryTrust.revoked;
+    q.add(other);
+    final own = _Job()..trust = HistoryTrust.verified;
+    q.add(own);
+    await Future<void>.delayed(Duration.zero);
+    expect(other.attempts, 0);
+    expect(other.cancelled, true);
+    expect(own.attempts, 1);
+  });
   test(
     'mixed queue, newly verified device, bounded pause and resume',
     () async {
