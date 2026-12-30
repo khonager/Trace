@@ -89,10 +89,10 @@ class _RoomKeyRequestDialogState extends State<MatrixRoomKeyRequestDialog> {
     });
     try {
       await action();
-    } catch (error) {
+    } catch (_) {
       if (mounted) {
         setState(() {
-          _error = error.toString().replaceFirst('Exception: ', '');
+          _error = 'History sync paused. Check your connection and try again.';
         });
       }
     } finally {
@@ -107,6 +107,7 @@ class _RoomKeyRequestDialogState extends State<MatrixRoomKeyRequestDialog> {
       constraints: const BoxConstraints(maxWidth: 520),
       child: AlertDialog(
         key: const Key('matrix-room-key-request-dialog'),
+        scrollable: true,
         title: const Text('Share a missing message key?'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -118,15 +119,15 @@ class _RoomKeyRequestDialogState extends State<MatrixRoomKeyRequestDialog> {
             ),
             const SizedBox(height: 12),
             const Text(
-              'Share only if this is your device and you just used “Request all missing keys” there. Each key you share lets this device read messages from that encryption session.',
+              'Share only with your own device. A key lets it read earlier messages from this session.',
             ),
             const SizedBox(height: 12),
             Text(
-              '${widget.pendingCount} key ${widget.pendingCount == 1 ? 'request is' : 'requests are'} pending from this device. “Share all” approves these pending requests once. New requests will still ask you.',
+              '${widget.pendingCount} key ${widget.pendingCount == 1 ? 'request is' : 'requests are'} pending. “Share all” applies only to these requests.',
             ),
             const SizedBox(height: 12),
             const Text(
-              'To avoid repeated requests after a reinstall, restore Encryption recovery once on the requesting device.',
+              'Verify this device in Settings to sync future requests automatically.',
             ),
             if (_error case final error?) ...[
               const SizedBox(height: 12),
@@ -140,6 +141,7 @@ class _RoomKeyRequestDialogState extends State<MatrixRoomKeyRequestDialog> {
             ],
             if (_busy) ...[
               const SizedBox(height: 14),
+              const Text('Syncing your chat history…'),
               const LinearProgressIndicator(),
             ],
           ],

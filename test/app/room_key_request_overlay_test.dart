@@ -4,6 +4,34 @@ import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/features/settings/presentation/matrix_verification_overlay.dart';
 
 void main() {
+  testWidgets(
+    '15 pending requests stay usable on a phone and failures hide transport details',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final request = _KeyRequest();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MatrixRoomKeyRequestDialog(
+            request: request,
+            pendingCount: 15,
+            onShare: request.share,
+            onReject: request.reject,
+            onShareAll: () async {
+              throw Exception('https://fixture.invalid/sendToDevice/private');
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('share-all-room-key-requests')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('History sync paused'), findsOneWidget);
+      expect(find.textContaining('fixture.invalid'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets('an own-device room key request can be approved in Trace', (
     tester,
   ) async {
