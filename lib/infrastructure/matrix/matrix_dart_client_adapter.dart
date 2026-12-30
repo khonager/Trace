@@ -1,3 +1,4 @@
+import 'package:trace/core/matrix/trusted_history.dart';
 import 'package:trace/features/chat/application/live_draft.dart';
 import 'matrix_live_draft.dart';
 import 'dm_dispatch_client.dart';
@@ -45,6 +46,7 @@ matrix.Client createMatrixDartClient({
 final class MatrixDartClientAdapter
     implements
         MatrixClientPort,
+        HistoryClient,
         OriginalAttachmentSender,
         MatrixPacks,
         MatrixAccountManagementPort,
@@ -56,6 +58,14 @@ final class MatrixDartClientAdapter
   MatrixDartClientAdapter(this._client);
 
   final matrix.Client _client;
+  HistoryBatch? _history;
+  @override
+  HistoryBatch get history => _history ??= HistoryBatch(() => _publish());
+  void _stopHistory() {
+    _history?.close();
+    _history = null;
+  }
+
   SentImages? _images;
   SentImages get _sentImages {
     final account = _client.userID ?? '';
@@ -195,7 +205,12 @@ final class MatrixDartClientAdapter
         if (device.userId != _client.userID || _roomKeyRequests.isClosed) {
           return;
         }
-        _roomKeyRequests.add(_MatrixDartRoomKeyRequest(request));
+        final client = _client;
+        if (client is DmDispatchClient) {
+          history.add(VerifiedTransfer(client, request));
+        } else {
+          _roomKeyRequests.add(_MatrixDartRoomKeyRequest(request));
+        }
       }),
     ]);
 
@@ -292,6 +307,7 @@ final class MatrixDartClientAdapter
     }
     _timelines.clear();
     _mediaDownloads.clear();
+    _stopHistory();
     await _sentImages.purge();
     _images = null;
     await _client.logout();
@@ -1008,6 +1024,7 @@ final class MatrixDartClientAdapter
         if (request.userId != _client.userID) return;
         try {
           await _refreshOwnDeviceKeys();
+          unawaited(_history?.resume());
           await _requestMissingKeysForOpenTimelines(verified: true);
         } catch (_) {
           // The next completed sync also checks for a delayed signature.
@@ -1066,12 +1083,14 @@ final class MatrixDartClientAdapter
         _connectionPhase = MatrixConnectionPhase.syncing;
         unawaited(_refreshAccount().then((_) => _publish()));
       case matrix.LoginState.loggedOut:
+        _stopHistory();
         unawaited(_images?.purge());
         _images = null;
         _account = null;
         _connectionPhase = MatrixConnectionPhase.signedOut;
         _publish();
       case matrix.LoginState.softLoggedOut:
+        _stopHistory();
         _connectionPhase = MatrixConnectionPhase.softLoggedOut;
         _publish();
     }
@@ -1083,6 +1102,9 @@ final class MatrixDartClientAdapter
         _draftLink?.close();
         _connectionPhase = MatrixConnectionPhase.reconnecting;
       case matrix.SyncStatus.finished:
+        if ((_history?.count ?? 0) > 0) {
+          unawaited(history.resume());
+        }
         if (_connectionPhase != MatrixConnectionPhase.ready) {
           unawaited(_requestMissingKeysForOpenTimelines());
         }
@@ -1210,6 +1232,7 @@ final class MatrixDartClientAdapter
   Future<void> close() async {
     _draftLink?.close();
     _images?.close();
+    _stopHistory();
     alerts.close();
     await _calls?.close();
     for (final timeline in _timelines.values.toList()) {

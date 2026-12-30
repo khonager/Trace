@@ -1,3 +1,5 @@
+import 'package:trace/core/matrix/trusted_history.dart';
+import 'package:matrix/encryption.dart' as crypto;
 import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:matrix/matrix.dart' as m;
@@ -123,6 +125,10 @@ class DmDispatchClient extends m.Client {
     String txnId,
     Envelopes messages,
   ) async {
+    final history = Zone.current[_history];
+    if (history is VerifiedTransfer && eventType == m.EventTypes.Encrypted) {
+      return history.submit(txnId, messages);
+    }
     final check = Zone.current[_dispatch];
     if (check is! _Check || check.tx != txnId) {
       return super.sendToDevice(eventType, txnId, messages);
@@ -174,4 +180,99 @@ class _Check {
   final Set<_Target> targets;
   final m.Room room;
   bool sent = false;
+}
+
+final _history = Object();
+
+class VerifiedTransfer implements HistoryTransfer {
+  VerifiedTransfer(this.client, this.request)
+    : source = client.deviceID,
+      account = client.userID,
+      device = request.requestingDevice.deviceId,
+      curve = request.requestingDevice.curve25519Key,
+      signing = request.requestingDevice.ed25519Key;
+  final DmDispatchClient client;
+  final crypto.RoomKeyRequest request;
+  final String? source, account, device, curve, signing;
+  String? _transaction;
+  Envelopes? _sealed;
+  bool _sent = false;
+  @override
+  HistoryTrust get trust {
+    final r = request.request;
+    if (account == null ||
+        source == null ||
+        device == null ||
+        curve == null ||
+        signing == null ||
+        source == device ||
+        r.canceled ||
+        !identical(request.keyManager.incomingShareRequests[r.requestId], r) ||
+        client.userID != account ||
+        client.deviceID != source ||
+        request.requestingDevice.userId != account ||
+        request.sender != account ||
+        !client.encryptionEnabled ||
+        request.room.membership != m.Membership.join)
+      return HistoryTrust.revoked;
+    final list = client.userDeviceKeys[account];
+    final current = list?.deviceKeys[device];
+    if (current == null ||
+        current.userId != account ||
+        current.blocked ||
+        !current.isValid ||
+        current.curve25519Key != curve ||
+        current.ed25519Key != signing)
+      return HistoryTrust.revoked;
+    if (list!.outdated || !current.verified) return HistoryTrust.waiting;
+    return HistoryTrust.verified;
+  }
+
+  @override
+  void cancel() {
+    _sealed = null;
+    final r = request.request;
+    r.canceled = true;
+    if (identical(request.keyManager.incomingShareRequests[r.requestId], r))
+      request.keyManager.incomingShareRequests.remove(r.requestId);
+  }
+
+  @override
+  Future<void> deliver() async {
+    if (trust != HistoryTrust.verified) throw StateError('Device unavailable');
+    if (_sealed != null) {
+      await submit(_transaction!, _sealed!);
+      request.keyManager.incomingShareRequests.remove(
+        request.request.requestId,
+      );
+    } else {
+      await runZoned(() => request.forwardKey(), zoneValues: {_history: this});
+    }
+    if (!_sent) throw StateError('History transfer incomplete');
+    _sealed = null;
+  }
+
+  Future<void> submit(String tx, Envelopes messages) async {
+    final data = messages[account]?[device];
+    final ciphertext = data?['ciphertext'];
+    if (trust != HistoryTrust.verified ||
+        messages.length != 1 ||
+        messages[account]?.length != 1 ||
+        data?['algorithm'] != 'm.olm.v1.curve25519-aes-sha2' ||
+        ciphertext is! Map ||
+        ciphertext.length != 1 ||
+        ciphertext[curve] is! Map ||
+        _sent)
+      throw StateError('History transfer unavailable');
+    _transaction = tx;
+    _sealed = messages;
+    // The Client queue replays unconditionally. Use the same SDK transport
+    // without that queue so each retry checks current trust and cancellation.
+    await m.MatrixApi(
+      homeserver: client.homeserver,
+      accessToken: client.accessToken,
+      httpClient: client.httpClient,
+    ).sendToDevice(m.EventTypes.Encrypted, tx, messages);
+    _sent = true;
+  }
 }

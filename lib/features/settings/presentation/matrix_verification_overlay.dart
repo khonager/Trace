@@ -1,3 +1,4 @@
+import 'package:trace/core/matrix/trusted_history.dart';
 import 'package:flutter/material.dart';
 import 'package:trace/app/matrix_session_controller.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
@@ -20,9 +21,29 @@ class MatrixVerificationOverlay extends StatelessWidget {
       final verification = controller.activeVerification;
       final snapshot = controller.verificationSnapshot;
       final roomKeyRequest = controller.activeRoomKeyRequest;
+      final client = controller.client;
+      final batch = client is HistoryClient
+          ? (client as HistoryClient).history
+          : null;
       return Stack(
         children: [
           child!,
+          if (batch?.status case final String status)
+            SafeArea(
+              child: Material(
+                elevation: 3,
+                child: ListTile(
+                  dense: true,
+                  title: Text(status),
+                  trailing: status.contains('paused')
+                      ? TextButton(
+                          onPressed: () => batch?.resume(retry: true),
+                          child: const Text('Retry'),
+                        )
+                      : null,
+                ),
+              ),
+            ),
           if ((verification != null && snapshot != null) ||
               roomKeyRequest != null)
             const ModalBarrier(dismissible: false, color: Colors.black54),
