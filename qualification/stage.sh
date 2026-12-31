@@ -6,10 +6,10 @@ main=$app/src/main
 (cd android && python3 verify.py)
 mkdir -p "$repo/lib/rust_beta" "$main/kotlin/chat/trace/client"
 for f in ui/*.dart.in; do cp "$f" "$repo/lib/rust_beta/$(basename "$f" .in)"; done
-cp android/TraceRustProbe.kt "$main/kotlin/chat/trace/client/"
+cp android/TraceRustProbe.kt android/TraceAuthReturn.kt "$main/kotlin/chat/trace/client/"
 cp -rl android/jniLibs "$main/"
 sed -i 's/android:name="${applicationName}"/android:name="chat.trace.client.TraceRustProbe"/' "$main/AndroidManifest.xml"
-# Rust beta only: replace legacy callback; Flutter app_links owns the route.
+# Rust beta only: replace legacy callback; native one-shot buffer owns the return.
 python3 - "$main/AndroidManifest.xml" <<'PY'
 import sys
 from pathlib import Path
@@ -19,7 +19,23 @@ anchor = '<intent-filter android:autoVerify="false">'
 assert s.count(old) == 1 and s.count(anchor) == 1
 s = s.replace(old, '<data android:scheme="com.github.khonager.trace" android:sspPrefix="/login?" />')
 s = s.replace(anchor, '<meta-data android:name="flutter_deeplinking_enabled" android:value="false" />\n            ' + anchor)
+# Keep the original Flutter/native transaction in the existing task even when
+# an external browser dispatches from a different task.
+assert s.count('android:launchMode="singleTop"') == 1
+assert s.count('android:taskAffinity=""') == 1
+s = s.replace('android:launchMode="singleTop"', 'android:launchMode="singleTask"')
+s = s.replace('android:taskAffinity=""', 'android:taskAffinity="chat.trace.client"')
 p.write_text(s)
+activity = p.parent / 'kotlin/chat/trace/client/MainActivity.kt'
+s = activity.read_text()
+for old, new in [
+    ('        TracePush.visible = true', '        TraceAuthReturn.capture(intent)\n        TracePush.visible = true'),
+    ('        super.onNewIntent(intent)', '        TraceAuthReturn.capture(intent)\n        super.onNewIntent(intent)\n        setIntent(intent)'),
+    ('        super.configureFlutterEngine(flutterEngine)', '        super.configureFlutterEngine(flutterEngine)\n        TraceAuthReturn.install(flutterEngine)'),
+]:
+    assert s.count(old) == 1
+    s = s.replace(old, new)
+activity.write_text(s)
 PY
 sed '/^android {/,$d;s/debugImplementation/implementation/' android/debug.gradle.kts >>"$app/build.gradle.kts"
 echo 'android { buildTypes.getByName("release") { proguardFiles("trace-rust.pro") } }' >>"$app/build.gradle.kts"
