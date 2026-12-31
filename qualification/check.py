@@ -20,7 +20,17 @@ for _ in range(32):
   nodes=list(ET.fromstring(adb('exec-out','cat','/sdcard/ui.xml')).iter('node'))
  except Exception: continue
  if tapped and any(n.get('package') in ['com.android.chrome','com.android.browser','org.chromium.chrome'] for n in nodes):
-  print('External browser reached')
+  browser_pkg=next(n.get('package') for n in nodes if n.get('package') in ['com.android.chrome','com.android.browser','org.chromium.chrome'])
+  print('External browser reached:',browser_pkg)
+  break
+ labels=' '.join(n.get('text','')+' '+n.get('content-desc','') for n in nodes)
+ # Some Chrome builds omit web content in the accessibility tree. The fixture
+ # fills the whole page with its only link; require loopback address and GET.
+ if ReturnPage.loaded and '127.0.0.1:18888' in labels and any(n.get('package')==browser_pkg for n in nodes) and not any(x in labels for x in ['Welcome to Chrome','Choose an app','Open with','Privacy','Use without an account']):
+  size=adb('shell','wm','size').decode().strip().splitlines()[-1]
+  w,h=map(int,re.search(r'(\d+)x(\d+)',size).groups())
+  adb('shell','input','tap',str(w//2),str(h//2))
+  print('Actual local page linked via verified browser viewport')
   break
  for n in nodes:
   label=n.get('content-desc','')+' '+n.get('text','')
@@ -39,15 +49,25 @@ else:raise SystemExit('No confirmed browser handoff. Tapped='+str(tapped))
 # This must reach Dart/native validation, reject the state/code, and unblock UI.
 # No real account, access token, valid authorization code, or password is used.
 class ReturnPage(BaseHTTPRequestHandler):
+ requests=0
+ loaded=False
  def do_GET(self):
-  body=b'<html><body><a style="font-size:36px" href="com.github.khonager.trace:/login?code=synthetic">Return to Trace</a></body></html>'
+  ReturnPage.requests+=1
+  if self.path=='/':ReturnPage.loaded=True
+  body=b'<html><head><title>Synthetic Trace Callback</title></head><body><a style="font-size:36px;display:flex;position:fixed;inset:0;align-items:center;justify-content:center" href="com.github.khonager.trace:/login?code=synthetic">Return to Trace</a></body></html>'
   self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(body)
  def log_message(self,*args):pass
-server=ThreadingHTTPServer(('0.0.0.0',0),ReturnPage)
+server=ThreadingHTTPServer(('127.0.0.1',0),ReturnPage)
 Thread(target=server.serve_forever,daemon=True).start()
 # Real browser click from another task, not adb firing the callback directly.
 adb('shell','input','keyevent','KEYCODE_HOME')
-adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d',f'http://10.0.2.2:{server.server_port}/')
+adb('reverse', 'tcp:18888', f'tcp:{server.server_port}')
+def open_return():
+ adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d','http://127.0.0.1:18888/','-p',browser_pkg)
+open_return()
+# Only dismiss the synthetic emulator browser's optional first-run screens;
+# never approve an account, sync, password, or other real authorization.
+skipped=set()
 for _ in range(24):
  time.sleep(2)
  try:
@@ -58,10 +78,25 @@ for _ in range(24):
  if link is not None:
   x,y,X,Y=map(int,re.findall('[0-9]+',link.get('bounds')))
   adb('shell','input','tap',str((x+X)//2),str((y+Y)//2))
-  print('Actual cross-task browser return link tapped')
+  print('Actual cross-task browser return link tapped; local requests:',ReturnPage.requests)
+  assert ReturnPage.requests>0
   break
-else:raise SystemExit('Synthetic return page did not render')
+ for n in nodes:
+  label=(n.get('text','') or n.get('content-desc','')).strip()
+  if label in ['Use without an account','Continue without an account','No thanks','Not now'] and label not in skipped:
+   skipped.add(label)
+   x,y,X,Y=map(int,re.findall('[0-9]+',n.get('bounds')))
+   adb('shell','input','tap',str((x+X)//2),str((y+Y)//2))
+   time.sleep(2);open_return()
+   break
+else:
+ # Report only fixed diagnostic flags; never print authorization URLs or state.
+ labels=' '.join(n.get('text','')+' '+n.get('content-desc','') for n in nodes)
+ print('Local server requests:',ReturnPage.requests,'browser packages:',sorted(set(n.get('package','') for n in nodes)))
+ print('Browser diagnostic flags:',[x for x in ['ERR_CONNECTION_REFUSED','This site can’t be reached','This site can\'t be reached','Welcome to Chrome','Choose an app','Open with','Privacy','Use without an account','Continue without an account','Return to Trace'] if x in labels])
+ raise SystemExit('Synthetic return page did not render')
 server.shutdown()
+adb('reverse','--remove','tcp:18888')
 for _ in range(24):
  time.sleep(2)
  try:
