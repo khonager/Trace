@@ -26,6 +26,15 @@ fn credentials(who: &str) -> uiaa::Password {
         pass(),
     )
 }
+fn large() -> bool {
+    std::env::var("TRACE_LAB_LARGE").as_deref() == Ok("1")
+}
+fn side() -> u32 {
+    if large() { 800 } else { 96 }
+}
+fn millis() -> u64 {
+    if large() { 15000 } else { 250 }
+}
 struct Phone {
     slot: Option<Session>,
     args: Value,
@@ -140,7 +149,7 @@ impl Phone {
         self.run("timeline", json!({})).await
     }
     async fn text(&mut self, id: &Value, body: &str) -> Result<()> {
-        for _ in 0..6 {
+        for _ in 0..14 {
             let rows = self.rows().await?;
             let selected: Vec<_> = rows
                 .as_array()
@@ -160,14 +169,14 @@ impl Phone {
         let size = Some(u32::try_from(data.len())?.into());
         let info = if mime == "image/png" {
             AttachmentInfo::Image(BaseImageInfo {
-                height: Some(96u32.into()),
-                width: Some(96u32.into()),
+                height: Some(side().into()),
+                width: Some(side().into()),
                 size,
                 ..Default::default()
             })
         } else {
             AttachmentInfo::Voice(BaseAudioInfo {
-                duration: Some(Duration::from_millis(250)),
+                duration: Some(Duration::from_millis(millis())),
                 size,
                 ..Default::default()
             })
@@ -185,8 +194,29 @@ impl Phone {
         self.encrypted(&id).await?;
         Ok(id)
     }
+    async fn original(&mut self, id: &Value) -> Result<Value> {
+        let result = self.run("media", json!({"id":id})).await;
+        if !large() {
+            return result;
+        }
+        assert!(matches!(result,Err(ref err) if err.to_string()=="fixture only"));
+        let event = self
+            .r()
+            .event(&EventId::parse(id.as_str().unwrap())?, None)
+            .await?;
+        let event: Value = serde_json::from_str(event.raw().json().get())?;
+        let q = MediaRequestParameters {
+            source: MediaSource::Encrypted(Box::new(serde_json::from_value(
+                event["content"]["file"].clone(),
+            )?)),
+            format: MediaFormat::File,
+        };
+        let data = self.c().media().get_media_content(&q, false).await?;
+        assert!(data.len() > 65536 && data.len() < 2_000_000);
+        Ok(json!(data))
+    }
     async fn media(&mut self, id: &Value, name: &str, mime: &str) -> Result<()> {
-        let data = self.run("media", json!({"id":id})).await?;
+        let data = self.original(id).await?;
         let bytes: Vec<u8> = serde_json::from_value(data)?;
         assert!(bytes == std::fs::read(root().join(name))?);
         let event = self
@@ -198,9 +228,9 @@ impl Phone {
         assert!(v["content"]["file"].is_object() && v["content"]["url"].is_null());
         assert!(info["mimetype"] == mime && info["size"] == bytes.len());
         if mime == "image/png" {
-            assert!(info["h"] == 96 && info["w"] == 96)
+            assert!(info["h"] == side() && info["w"] == side())
         } else {
-            assert!(info["duration"] == 250)
+            assert!(info["duration"] == millis())
         }
         Ok(())
     }
@@ -254,7 +284,11 @@ async fn scenario() -> Result<()> {
     }
     println!("LAB encrypted backup steady");
     if std::env::var_os("TRACE_LAB_EMULATOR").is_some() {
-        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(root().join("approval"))?;
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(root().join("approval"))?;
         f.write_all(recovery.as_bytes())?;
         return Ok(());
     }
@@ -317,7 +351,7 @@ async fn scenario() -> Result<()> {
             .event(&EventId::parse(event_id.as_str().unwrap())?, None)
             .await?;
         let event: Value = serde_json::from_str(event.raw().json().get())?;
-        let bytes = sister.run("media", json!({"id":event_id})).await?;
+        let bytes = sister.original(event_id).await?;
         originals.push(json!({"id":event_id,"info":event["content"]["info"],"bytes":bytes}));
     }
     let sample = json!({"schema":1,"room":id,"timeline":sister.rows().await?,"media":originals});
@@ -334,6 +368,27 @@ async fn scenario() -> Result<()> {
     assert!(sister.run("send", json!({"body":"revoked"})).await.is_err());
     println!("LAB revoked synthetic session blocked");
     drop((a, b, sister));
+    // Only the sealed container enters the clean working directory. Key goes by pipe.
+    let clean = root().join("offline");
+    std::fs::create_dir(&clean)?;
+    let mut container = nonce.to_vec();
+    container.extend_from_slice(&sealed);
+    std::fs::write(clean.join("archive"), container)?;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--ignored", "--exact", "offline_restore"])
+        .current_dir(&clean)
+        .env_clear()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(&random[..32])?;
+    assert!(child.wait()?.success());
+    let restored: Value = serde_json::from_slice(&std::fs::read(clean.join("restored"))?)?;
+    assert!(restored == sample);
+    drop(restored);
+    println!(
+        "LAB fresh process restored timeline, metadata and original bytes from independent container"
+    );
     let mut copy = std::fs::read(root().join("sample.sealed"))?;
     let decoded: Value = serde_json::from_slice(
         &independent
@@ -367,4 +422,27 @@ fn local_history() {
         println!("LAB stopped at sanitized stage {}", STAGE.with(|s| s.get()));
         panic!("fixture failed")
     }
+}
+
+#[test]
+#[ignore = "only invoked with synthetic capsule over isolated stdin"]
+fn offline_restore() {
+    let mut key = [0u8; 32];
+    std::io::stdin().read_exact(&mut key).unwrap();
+    let archive = std::fs::read("archive").unwrap();
+    let (nonce, body) = archive.split_at(24);
+    let decoded = XChaCha20Poly1305::new_from_slice(&key)
+        .unwrap()
+        .decrypt(&XNonce::try_from(nonce).unwrap(), body)
+        .unwrap();
+    let value: Value = serde_json::from_slice(&decoded).unwrap();
+    assert!(value["schema"] == 1 && value["media"].as_array().unwrap().len() == 2);
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .mode(0o600)
+        .write(true)
+        .open("restored")
+        .unwrap()
+        .write_all(&decoded)
+        .unwrap();
 }

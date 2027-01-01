@@ -42,26 +42,17 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
     def chunk(kind,data):
         return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
     # Deterministic color values, no gallery or third-party media.
-    pixels=b''.join(b'\0'+hashlib.shake_256(bytes([i])).digest(288) for i in range(96))
-    (root/'fixture.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',96,96,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b''))
-    sp.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=r=48000:cl=mono','-t','0.25','-c:a','libopus','-fflags','+bitexact','fixture.ogg'],cwd=root,check=True)
+    large = os.environ.get("TRACE_LAB_LARGE") == "1"
+    side = 800 if large else 96
+    pixels=b''.join(b'\0'+hashlib.shake_256(i.to_bytes(2,'little') if large else bytes([i])).digest(3*side) for i in range(side))
+    (root/'fixture.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',side,side,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b''))
+    sp.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anoisesrc=r=48000:seed=123:amplitude=0.02' if large else 'anullsrc=r=48000:cl=mono','-t','15' if large else '0.25','-c:a','libopus','-fflags','+bitexact','fixture.ogg'],cwd=root,check=True)
     for file in ['fixture.png','fixture.ogg']:
         data=(root/file).read_bytes()
         print(file,len(data),hashlib.sha256(data).hexdigest(),flush=True)
     mobile = os.environ.get('TRACE_LAB_EMULATOR') == '1'
     if mobile:
         tls = pathlib.Path(os.environ['RUNNER_TEMP'])
-        cfg = root/'homeserver.yaml'
-        cfg.write_text(cfg.read_text().replace('database:\n', f""" - port: 18443
-   type: http
-   tls: true
-   bind_addresses: ['127.0.0.1']
-   resources:
-    - names: [client]
-tls_certificate_path: {tls}/host.pem
-tls_private_key_path: {tls}/host.key
-database:
-""",1))
     server=sp.Popen([sys.executable,'-m','synapse.app.homeserver','-c','homeserver.yaml'],cwd=root,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     try:
         for _ in range(150):
@@ -76,14 +67,26 @@ database:
             data=json.dumps(dict(username=username,password=password,auth={'type':'m.login.dummy'},inhibit_login=True)).encode()
             with http.urlopen(http.Request(origin+'/_matrix/client/v3/register',data,{'Content-Type':'application/json'}),timeout=15) as response:
                 assert 'access_token' not in json.load(response)
+        if os.environ.get("TRACE_LAB_DELAY")=="1":
+            assert not mobile
+            from delay import delay_once
+            port,check=delay_once(port)
         env=dict(os.environ,TRACE_LAB_PORT=str(port),TRACE_LAB_PASS=password,TRACE_LAB_DIR=tmp)
-        result=sp.run(['cargo','test','--locked','--test','history','--','--ignored','--nocapture'],env=env,cwd=base,timeout=210,stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
+        result=sp.run(['cargo','test','--locked','--test','history','--','--ignored','--nocapture','--exact','local_history'],env=env,cwd=base,timeout=210,stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
         for line in result.stdout.splitlines():
             if line.startswith(('LAB ','test result:')):print(line)
         if result.returncode:sys.exit(result.returncode)
+        if os.environ.get("TRACE_LAB_DELAY")=="1":
+            check()
         if mobile:
             from phone import exercise
-            exercise(password,(root/'approval').read_text())
+            from transport import start
+            ingress=start(port,tls,password)
+            try:
+                exercise(password,(root/'approval').read_text())
+            finally:
+                ingress.shutdown()
+                ingress.server_close()
     finally:
         server.terminate()
         server.wait(timeout=12)

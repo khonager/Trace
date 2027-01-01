@@ -7,6 +7,7 @@ ca="$main/res/raw/lab_ca.pem"
 openssl req -x509 -nodes -newkey rsa:2048 -keyout "$RUNNER_TEMP/ca.key" -out "$ca" -days 1 -subj /CN=TraceLab -addext basicConstraints=critical,CA:TRUE 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/host.key" -out "$RUNNER_TEMP/host.csr" -subj /CN=localhost 2>/dev/null
 openssl x509 -req -in "$RUNNER_TEMP/host.csr" -CA "$ca" -CAkey "$RUNNER_TEMP/ca.key" -set_serial 2 -out "$RUNNER_TEMP/host.pem" -days 1 -extfile <(printf "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n")
+cp "$ca" "$RUNNER_TEMP/lab_ca.pem"
 openssl verify -verify_hostname localhost -CAfile "$ca" "$RUNNER_TEMP/host.pem"
 # rustls-platform-verifier already declares this XML resource in its manifest.
 # Keep system trust outside the exact localhost domain in the disposable guest.
