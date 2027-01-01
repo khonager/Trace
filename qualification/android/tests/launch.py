@@ -72,6 +72,18 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
             from delay import delay_once
             port,check=delay_once(port)
         env=dict(os.environ,TRACE_LAB_PORT=str(port),TRACE_LAB_PASS=password,TRACE_LAB_DIR=tmp)
+        if mobile:
+            from concurrent.futures import ThreadPoolExecutor
+            from phone import exercise
+            from transport import start
+            ingress=start(port,tls,password)
+            def guest():
+                for _ in range(80):
+                    if (root/'ready').exists():return exercise(password)
+                    time.sleep(1)
+                raise RuntimeError("peer not ready")
+            pool=ThreadPoolExecutor(max_workers=1)
+            future=pool.submit(guest)
         result=sp.run(['cargo','test','--locked','--test','history','--','--ignored','--nocapture','--exact','local_history'],env=env,cwd=base,timeout=210,stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
         for line in result.stdout.splitlines():
             if line.startswith(('LAB ','test result:')):print(line)
@@ -79,11 +91,8 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
         if os.environ.get("TRACE_LAB_DELAY")=="1":
             check()
         if mobile:
-            from phone import exercise
-            from transport import start
-            ingress=start(port,tls,password)
             try:
-                exercise(password,(root/'approval').read_text())
+                future.result(timeout=150)
                 # Revoke only alpha in this temporary loopback Synapse after the Android restart.
                 from http.client import HTTPConnection
                 from phone import revoked

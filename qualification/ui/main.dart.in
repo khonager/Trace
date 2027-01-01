@@ -234,11 +234,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     try {
       await chat();
     } on SignInFailure catch (failure) {
-      if (failure.label.startsWith('Encrypted history is locked')) {
-        page='verify';error='';
-      } else {
-        error=failure.label;
-      }
+      error=failure.label;
     } catch (_) {
       error = 'Chat refresh failed. Return to chats and retry.';
     }
@@ -276,9 +272,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     } on SignInFailure catch (failure) {
       if(mounted && page=='chat' && room==sdk.selected){
         setState((){
-          if(failure.label.startsWith('Encrypted history is locked')){
-            rows=[];page='verify';error='';
-          }else{error='Sync interrupted';}
+          if(failure.label.startsWith('Cannot confirm encrypted room access')) rows=[];
+          error='Sync interrupted';
         });
       }
     } catch (_) {
@@ -303,7 +298,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     try {
       await sdk.send(body);
     } catch (_) {
-      error = 'Send unconfirmed. Check chat before retrying.';
+      error = 'Encrypted send unconfirmed. Check the chat and device verification before retrying.';
       return;
     }
     if (!mounted) return;
@@ -379,6 +374,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       leading:inside?BackButton(onPressed:back):null,
       actions:[
         if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:()=>run(list)),
+        if(page=='chat')IconButton(tooltip:'Optional history recovery',icon:const Icon(Icons.key_outlined),onPressed:busy?null:(){
+          timer?.cancel();setState((){page='verify';error='';});
+        }),
         if(inside)const Padding(padding:EdgeInsets.only(right:18),child:Icon(Icons.lock_outline,size:20)),
       ],
     ),
@@ -451,15 +449,15 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       const SizedBox(height:24),
                       const Icon(Icons.lock_outline,size:40),
                       const SizedBox(height:16),
-                      Text('Unlock encrypted history',textAlign:TextAlign.center,style:Theme.of(context).textTheme.titleLarge),
-                      const Padding(padding:EdgeInsets.symmetric(vertical:18),child:Text('Use your existing Matrix recovery key on this device. Keep your trusted device if you don’t have the key.')),
-                      TextButton(onPressed:busy?null:()=>run(chat),child:const Text('Check again')),
+                      Text('Optional history recovery',textAlign:TextAlign.center,style:Theme.of(context).textTheme.titleLarge),
+                      const Padding(padding:EdgeInsets.symmetric(vertical:18),child:Text('Only use a recovery key to restore older messages. You can skip this and keep chatting.')),
+                      TextButton(onPressed:busy?null:(){secret.clear();setState((){page='chat';error='';});schedule();},child:const Text('Skip and return to chat')),
                       field('Existing Matrix recovery key', secret, hide: true),
-                      action('Verify device', () async {
+                      action('Restore history', () async {
                         final value = secret.text;
                         secret.clear();
                         reportProgress('Verifying this device and checking encrypted backup…');
-                        await sdk.verify(value.trim());
+                        await sdk.restore(value.trim());
                         reportProgress('Syncing your chat history…');
                         await chat();
                       }),

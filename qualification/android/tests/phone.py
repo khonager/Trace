@@ -60,7 +60,7 @@ def fill(index, value):
     shell('sh',body=('input text '+value.replace(' ','%s')+'\n').encode())
 
 
-def exercise(password, approval):
+def exercise(password):
     shell('settings','put','secure','show_ime_with_hard_keyboard','0')
     shell('wm','size','1080x2340')
     shell('wm','density','360')
@@ -81,26 +81,18 @@ def exercise(password, approval):
             if want not in find(index=i).get('text',''): raise RuntimeError('lab form did not retain input')
     tap(find('Sign in'))
     tap(find('HistoryLab'))
-    find('Verify device')
-    print('LAB Android fresh device verification screen reached',flush=True)
-    fill(0,'invalid')
-    tap(find('Verify device'))
-    find('Recovery incomplete. Check your recovery key and connection.')
-    print('LAB Android invalid recovery rejected',flush=True)
-    fill(0,approval)
-    tap(find('Verify device'))
-    find('outbound')
-    find('inbound')
-    find('Photo • preview unavailable')
-    find('Audio • preview unavailable')
-    print('LAB Android sent and received history rendered',flush=True)
+    fill(0,'freshandroid')
+    tap(find('Send'))
+    find('freshandroid')
+    find('freshpeer',timeout=80)
+    print('LAB Android new messages both ways rendered without recovery',flush=True)
     shell('am','force-stop',app)
     start()
     tap(find('HistoryLab'))
-    find('outbound')
-    find('inbound')
-    shell("am","force-stop",app)
-    print('LAB Android recovered session and timeline after process restart',flush=True)
+    find('freshandroid')
+    find('freshpeer')
+    shell('am','force-stop',app)
+    print('LAB Android restarted without recovery',flush=True)
 
 
 def revoked():

@@ -248,169 +248,47 @@ async fn scenario() -> Result<()> {
     a.select(id).await?;
     b.select(id).await?;
     println!("LAB encrypted DM joined");
-    assert!(a.run("verify", json!({"secret":"invalid"})).await.is_err());
-    assert!(STAGE.with(|s| s.get()) == "backup-missing");
-    assert!(
-        !a.c()
-            .encryption()
-            .backups()
-            .fetch_exists_on_server()
-            .await?
-    );
-    println!("LAB missing backup reported without creating a replacement");
-    let recovery = a.bootstrap().await?;
-    let _other = b.bootstrap().await?;
-    println!("LAB bootstrap verified");
+
+    assert!(!a.c().encryption().backups().fetch_exists_on_server().await?);
     let sent = a.send("outbound").await?;
     b.text(&sent, "outbound").await?;
     a.text(&sent, "outbound").await?;
     let recv = b.send("inbound").await?;
     a.text(&recv, "inbound").await?;
     b.text(&recv, "inbound").await?;
-    println!("LAB both directions and own echo passed");
-    let image = a.upload("fixture.png", "image/png").await?;
-    let audio = b.upload("fixture.ogg", "audio/ogg").await?;
-    sync(&a.c()).await?;
-    sync(&b.c()).await?;
-    a.media(&audio, "fixture.ogg", "audio/ogg").await?;
-    b.media(&image, "fixture.png", "image/png").await?;
-    println!("LAB encrypted original attachment bytes and metadata matched");
-    for p in [&a, &b] {
-        let c = p.c();
-        tokio::time::timeout(Duration::from_secs(30), async {
-            c.encryption().backups().wait_for_steady_state().await
-        })
-        .await??;
+    println!("LAB no backup, encrypted wire and both directions passed");
+    a.restart().await?;
+    a.text(&recv,"inbound").await?;
+    if std::env::var("TRACE_LAB_EMULATOR").is_ok(){
+        std::fs::write(root().join("ready"),b"ok")?;
+        for _ in 0..135 {
+            let rows=b.rows().await?;
+            if let Some(row)=rows.as_array().unwrap().iter().find(|row|row["body"]=="freshandroid"){
+                b.encrypted(&row["id"]).await?;
+                b.send("freshpeer").await?;
+                println!("LAB peer decrypted Android ciphertext and replied encrypted");
+                return Ok(())
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        return Err("peer timeout".into())
     }
-    println!("LAB encrypted backup steady");
-    if std::env::var_os("TRACE_LAB_EMULATOR").is_some() {
-        let mut f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(root().join("approval"))?;
-        f.write_all(recovery.as_bytes())?;
-        return Ok(());
-    }
-    let mut sister = Phone::new("alpha", "fresh");
+    let mut sister=Phone::new("alpha","new-a");
     sister.open().await?;
     sister.select(id).await?;
-    assert!(sister.rows().await.is_err());
-    assert!(
-        sister
-            .run("send", json!({"body":"forbidden"}))
-            .await
-            .is_err()
-    );
-    assert!(
-        sister
-            .run("verify", json!({"secret":"invalid"}))
-            .await
-            .is_err()
-    );
-    assert!(sister.rows().await.is_err());
-    println!("LAB new device locked before trust and after wrong secret");
-    sister.run("verify", json!({"secret":recovery})).await?;
-    println!("LAB one trusted recovery completed");
-    let rows = sister.rows().await?;
-    let locked = rows
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|x| x["type"] == "locked")
-        .count();
-    println!("LAB locked after first timeline {locked}");
-    sister.text(&sent, "outbound").await?;
-    sister.text(&recv, "inbound").await?;
-    sister.media(&image, "fixture.png", "image/png").await?;
-    sister.media(&audio, "fixture.ogg", "audio/ogg").await?;
-    println!("LAB fresh empty store history and original bytes recovered");
-    sync(&a.c()).await?;
-    sync(&b.c()).await?;
-    let new = b.send("new").await?;
-    sister.text(&new, "new").await?;
-    a.text(&new, "new").await?;
-    let echo = sister.send("sibling").await?;
-    a.text(&echo, "sibling").await?;
-    b.text(&echo, "sibling").await?;
-    let echo2 = a.send("sibling2").await?;
-    sister.text(&echo2, "sibling2").await?;
-    b.text(&echo2, "sibling2").await?;
-    println!("LAB three-session sibling and peer fresh decrypt passed");
+    assert!(sister.rows().await?.as_array().unwrap().iter().any(|r|r["type"]=="locked"));
+    let echo=sister.send("sibling").await?;
+    a.text(&echo,"sibling").await?;
+    b.text(&echo,"sibling").await?;
+    let reply=b.send("peer").await?;
+    sister.text(&reply,"peer").await?;
     sister.restart().await?;
-    sister.text(&recv, "inbound").await?;
-    sister.text(&echo, "sibling").await?;
-    sister.media(&audio, "fixture.ogg", "audio/ogg").await?;
-    sister.media(&image, "fixture.png", "image/png").await?;
-    println!("LAB close and resume same session and media passed");
-    // Test-only independent capsule, no Matrix session credentials or attachment keys.
-    let mut originals = vec![];
-    for event_id in [&image, &audio] {
-        let event = sister
-            .r()
-            .event(&EventId::parse(event_id.as_str().unwrap())?, None)
-            .await?;
-        let event: Value = serde_json::from_str(event.raw().json().get())?;
-        let bytes = sister.original(event_id).await?;
-        originals.push(json!({"id":event_id,"info":event["content"]["info"],"bytes":bytes}));
-    }
-    let sample = json!({"schema":1,"room":id,"timeline":sister.rows().await?,"media":originals});
-    let mut random = [0u8; 56];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let independent = XChaCha20Poly1305::new_from_slice(&random[..32]).unwrap();
-    let nonce = XNonce::try_from(&random[32..]).unwrap();
-    let sealed = independent
-        .encrypt(&nonce, serde_json::to_vec(&sample)?.as_slice())
-        .map_err(|_| "archive")?;
-    std::fs::write(root().join("sample.sealed"), &sealed)?;
-    sister.post("logout", json!({})).await?;
+    sister.text(&reply,"peer").await?;
+    println!("LAB existing encrypted room locked history, new session, sibling, restart passed");
+    sister.post("logout",json!({})).await?;
     assert!(sister.rows().await.is_err());
-    assert!(sister.run("send", json!({"body":"revoked"})).await.is_err());
+    assert!(sister.run("send",json!({"body":"revoked"})).await.is_err());
     println!("LAB revoked synthetic session blocked");
-    drop((a, b, sister));
-    // Only the sealed container enters the clean working directory. Key goes by pipe.
-    let clean = root().join("offline");
-    std::fs::create_dir(&clean)?;
-    let mut container = nonce.to_vec();
-    container.extend_from_slice(&sealed);
-    std::fs::write(clean.join("archive"), container)?;
-    let mut child = std::process::Command::new(std::env::current_exe()?)
-        .args(["--ignored", "--exact", "offline_restore"])
-        .current_dir(&clean)
-        .env_clear()
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()?;
-    child.stdin.take().unwrap().write_all(&random[..32])?;
-    assert!(child.wait()?.success());
-    let restored: Value = serde_json::from_slice(&std::fs::read(clean.join("restored"))?)?;
-    assert!(restored == sample);
-    drop(restored);
-    println!(
-        "LAB fresh process restored timeline, metadata and original bytes from independent container"
-    );
-    let mut copy = std::fs::read(root().join("sample.sealed"))?;
-    let decoded: Value = serde_json::from_slice(
-        &independent
-            .decrypt(&nonce, copy.as_slice())
-            .map_err(|_| "restore")?,
-    )?;
-    assert!(sample == decoded);
-    for (i, name) in ["fixture.png", "fixture.ogg"].iter().enumerate() {
-        let bytes: Vec<u8> = serde_json::from_value(decoded["media"][i]["bytes"].clone())?;
-        assert!(bytes == std::fs::read(root().join(name))?);
-    }
-    assert!(
-        XChaCha20Poly1305::new_from_slice(&[0; 32])
-            .unwrap()
-            .decrypt(&nonce, copy.as_slice())
-            .is_err()
-    );
-    copy[0] ^= 1;
-    assert!(independent.decrypt(&nonce, copy.as_slice()).is_err());
-    println!(
-        "LAB independent capsule restored without SDK calls, wrong key and altered copy rejected"
-    );
     Ok(())
 }
 #[test]

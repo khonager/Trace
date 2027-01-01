@@ -3574,6 +3574,7 @@ dependencies = [
  "chacha20poly1305",
  "jni",
  "matrix-sdk",
+ "matrix-sdk-crypto",
  "rustls-platform-verifier",
  "serde_json",
  "tokio",

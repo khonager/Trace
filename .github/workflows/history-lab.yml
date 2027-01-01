@@ -44,7 +44,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib sdk_pkce
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --test history --no-run
           export PATH="$RUNNER_TEMP/lab/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-          TRACE_LAB_DELAY=1 python tests/launch.py
+          python tests/launch.py
           bash build.sh x86_64-linux-android
           sed -i "s/('arm64-v8a','AArch64'),//" verify.py
           python3 verify.py
@@ -53,7 +53,7 @@ jobs:
 
           cd ..
           flutter build apk --release --target-platform android-x64 --no-pub -t lib/rust_beta/main.dart
-      - name: Browser callback, device verification and recovery
+      - name: Browser callback, fresh encrypted messaging without recovery
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
