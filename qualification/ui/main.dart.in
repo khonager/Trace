@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:trace/core/secure_storage.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
+import 'package:trace/features/chat/presentation/chats_page.dart' show traceRoomRow;
+import 'package:trace/features/chat/presentation/message_list.dart';
 import 'bridge.dart';
 import 'vault.dart';
 
@@ -222,15 +224,23 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> enter(dynamic room) async {
+    setState((){
+      title=room['name'];
+      rows=[];
+      page='opening';
+      progress='Opening encrypted chat…';
+    });
     await sdk.select(room['id']);
-    title = room['name'];
-    page = 'verify';
     try {
       await chat();
     } on SignInFailure catch (failure) {
-      error = failure.label;
+      if (failure.label.startsWith('Encrypted history is locked')) {
+        page='verify';error='';
+      } else {
+        error=failure.label;
+      }
     } catch (_) {
-      error = 'Check your connection or verify this device.';
+      error = 'Chat refresh failed. Return to chats and retry.';
     }
   }
 
@@ -261,6 +271,14 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         setState(() {
           rows = next;
           if (error == 'Sync interrupted') error = '';
+        });
+      }
+    } on SignInFailure catch (failure) {
+      if(mounted && page=='chat' && room==sdk.selected){
+        setState((){
+          if(failure.label.startsWith('Encrypted history is locked')){
+            rows=[];page='verify';error='';
+          }else{error='Sync interrupted';}
         });
       }
     } catch (_) {
@@ -314,29 +332,59 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       );
   Widget action(String text, Future<void> Function() f) =>
       FilledButton(onPressed: busy ? null : () => run(f), child: Text(text));
+  bool get inside => ['opening','verify','chat'].contains(page);
+  void back(){
+    if(busy||!inside)return;
+    timer?.cancel();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState((){
+      page='rooms';rows=[];secret.clear();draft.clear();error='';
+    });
+  }
+
+  Widget bubble(MatrixMessage msg) {
+    final mine=msg.sentByMe;
+    final colors=Theme.of(context).colorScheme;
+    final locked=msg.isUndecryptable;
+    final media=msg.kind!=MatrixMessageKind.text;
+    final label=switch(msg.kind){
+      MatrixMessageKind.audio=>'Audio',MatrixMessageKind.image=>'Photo',
+      MatrixMessageKind.video=>'Video',_=>'File',
+    };
+    return Align(alignment:mine?Alignment.centerRight:Alignment.centerLeft,
+      child:Container(
+        constraints:BoxConstraints(maxWidth:MediaQuery.sizeOf(context).width*.77),
+        margin:const EdgeInsets.symmetric(vertical:4),
+        padding:const EdgeInsets.symmetric(horizontal:15,vertical:10),
+        decoration:BoxDecoration(color:mine?colors.primaryContainer:colors.surfaceContainerHighest,
+          borderRadius:BorderRadius.circular(19)),
+        child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          if(!mine) Text(msg.senderName,style:Theme.of(context).textTheme.labelMedium,overflow:TextOverflow.ellipsis),
+          if(locked||media) Row(mainAxisSize:MainAxisSize.min,children:[
+            Icon(locked?Icons.lock_outline:Icons.attachment,size:18),const SizedBox(width:6),
+            Flexible(child:Text(locked?'Message key unavailable':'$label • preview unavailable')),
+          ]) else SelectableText(msg.body),
+          const SizedBox(height:3),
+          Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(msg.timestamp.toLocal())),style:Theme.of(context).textTheme.labelSmall)
+        ])));
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !inside,
+    onPopInvokedWithResult:(didPop,_) {if(!didPop) back();},
+    child:Scaffold(
     appBar: AppBar(
-      title: Text(page == 'chat' ? title : 'Trace • Rust beta'),
-      leading: ['chat', 'verify'].contains(page)
-          ? BackButton(
-              onPressed: () {
-                if (busy) return;
-                timer?.cancel();
-                setState(() {
-                  page = 'rooms';
-                  rows = [];
-                  secret.clear();
-                  draft.clear();
-                  error = '';
-                });
-              },
-            )
-          : null,
+      title: Text(inside?title:page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
+      leading:inside?BackButton(onPressed:back):null,
+      actions:[
+        if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:()=>run(list)),
+        if(inside)const Padding(padding:EdgeInsets.only(right:18),child:Icon(Icons.lock_outline,size:20)),
+      ],
     ),
     body: SafeArea(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: page=='rooms'||page=='chat'?EdgeInsets.zero:const EdgeInsets.all(16),
         child: Column(
           children: [
             if (busy) ...[
@@ -344,25 +392,22 @@ class _Home extends State<Home> with WidgetsBindingObserver {
               if (progress.isNotEmpty) Text(progress),
             ],
             if (error.isNotEmpty) Text(error),
-            if (page == 'chat') ...[
-              Expanded(
-                child: ListView(
-                  reverse: true,
-                  children: [
-                    for (final m in rows.reversed)
-                      ListTile(
-                        title: Text(m.body),
-                        subtitle: Text(m.sentByMe ? 'You' : m.senderId),
-                      ),
-                  ],
-                ),
-              ),
-              Row(
-                children: [
-                  Expanded(child: field('Message', draft)),
-                  action('Send', send),
-                ],
-              ),
+            if(page=='rooms')
+              Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':error.isEmpty?'No joined encrypted chats found.':'Refresh chats to retry.')):
+                ListView.builder(key:const PageStorageKey('rooms'),itemCount:rooms.length,itemBuilder:(context,i){
+                  final r=rooms[i];
+                  return traceRoomRow(r['id'],r['name'],()=>run(()=>enter(r)));
+                }))
+            else if(page=='chat') ...[
+              Expanded(child:rows.isEmpty?const Center(child:Text('No recent messages')):
+                MessageList(key:ValueKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
+                  onLoadOlder:()async{},itemBuilder:(context,i)=>bubble(rows[rows.length-i-1]))),
+              Padding(padding:const EdgeInsets.all(10),child:Row(children:[
+                Expanded(child:TextField(controller:draft,minLines:1,maxLines:4,
+                  decoration:const InputDecoration(hintText:'Message',filled:true,border:OutlineInputBorder(borderSide:BorderSide.none,borderRadius:BorderRadius.all(Radius.circular(25)))))),
+                const SizedBox(width:8),
+                IconButton.filled(tooltip:'Send',onPressed:busy?null:()=>run(send),icon:const Icon(Icons.arrow_upward))
+              ])),
             ] else
               Expanded(
                 child: ListView(
@@ -401,21 +446,14 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                         action('Sign in', login),
                       ],
                     ],
-                    if (page == 'rooms') ...[
-                      Text(sdk.me),
-                      action('Refresh encrypted chats', list),
-                      if (!busy && error.isEmpty && rooms.isEmpty)
-                        const Text('No joined encrypted chats found.'),
-                      for (final r in rooms)
-                        ListTile(
-                          leading: const Icon(Icons.lock_outline),
-                          title: Text(r['name']),
-                          subtitle: Text(r['id']),
-                          onTap: () => run(() => enter(r)),
-                        ),
-                    ],
+                    if(page=='opening'&&!busy) TextButton(onPressed:back,child:const Text('Back to chats')),
                     if (page == 'verify') ...[
-                      action('Retry', chat),
+                      const SizedBox(height:24),
+                      const Icon(Icons.lock_outline,size:40),
+                      const SizedBox(height:16),
+                      Text('Unlock encrypted history',textAlign:TextAlign.center,style:Theme.of(context).textTheme.titleLarge),
+                      const Padding(padding:EdgeInsets.symmetric(vertical:18),child:Text('Use your existing Matrix recovery key on this device. Keep your trusted device if you don’t have the key.')),
+                      TextButton(onPressed:busy?null:()=>run(chat),child:const Text('Check again')),
                       field('Existing Matrix recovery key', secret, hide: true),
                       action('Verify device', () async {
                         final value = secret.text;
@@ -431,5 +469,5 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         ),
       ),
     ),
-  );
+  ));
 }

@@ -183,6 +183,7 @@ final class RustSandbox implements SandboxBackend {
           senderId: row['sender'],
           senderName: row['sender'],
           body: row['body'],
+          isUndecryptable: row['type']=='locked',
           sentByMe: row['sender'] == me,
           delivery: row['sender'] == me
               ? MatrixMessageDelivery.sent
@@ -192,6 +193,8 @@ final class RustSandbox implements SandboxBackend {
           kind: switch (row['type']) {
             'm.text' => MatrixMessageKind.text,
             'm.audio' => MatrixMessageKind.audio,
+            'm.video' => MatrixMessageKind.video,
+            'm.file' => MatrixMessageKind.file,
             'm.image' => MatrixMessageKind.image,
             _ => MatrixMessageKind.text,
           },
