@@ -69,13 +69,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final rng=Random.secure();
     await configure(List.generate(16,(_)=>rng.nextInt(256).toRadixString(16).padLeft(2,'0')).join());
   }
-  Future<void> activate()async{
+  Future<void> commitProfile()async{
     if(original==null)return;
     if(sdk.me!=original!.last)throw StateError('account');
     await traceSecureStorage.write(key:pointer,value:profile);
     original=null;diagnostic='';offline=false;failures=0;
   }
-  List rooms = [];
   List rooms = [];
   List<MatrixMessage> rows = [];
   String page = 'startup', error = '', title = '', progress = '';
@@ -199,7 +198,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       pending = null;
       reportProgress('Verifying browser return and saving your session…');
       await sdk.finish(redirect);
-      await activate();
+      await commitProfile();
       page = 'rooms';
       await list();
     } finally {
@@ -255,7 +254,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       ),
       '',
     );
-    await activate();
+    await commitProfile();
     page = 'rooms';
     await list();
   }
