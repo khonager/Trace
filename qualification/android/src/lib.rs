@@ -37,7 +37,8 @@ use matrix_sdk::{authentication::matrix::MatrixSession,Client,Room,config::SyncS
 use serde_json::{Value,json};
 use std::{ffi::{c_char,CStr,CString},sync::{Mutex,OnceLock},time::Duration};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
-struct Session { client:Client,room:Option<Room> }
+mod history;
+struct Session { repair:history::Repair,client:Client,room:Option<Room> }
 static SESSION:Mutex<Option<Session>>=Mutex::new(None);
 static RT:OnceLock<tokio::runtime::Runtime>=OnceLock::new();
 async fn sync(c:&Client)->Result<()>{
@@ -118,10 +119,10 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  if server==API{stage("save");install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
  let id=c.user_id().ok_or("identity")?.to_string();
- *slot=Some(Session{client:c,room:None});
+ *slot=Some(Session{repair:Default::default(),client:c,room:None});
  return Ok(json!(id))
  }
- let Session{client:c,room}=slot.as_mut().ok_or("closed")?;
+ let Session{repair,client:c,room}=slot.as_mut().ok_or("closed")?;
  if op=="rooms"{
  stage("sync");c.encryption().wait_for_e2ee_initialization_tasks().await;
  sync(c).await?;stage("rooms");
@@ -136,17 +137,19 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
  let r=c.joined_rooms().into_iter().find(|r|r.room_id()==id).ok_or("membership")?;
  if !r.latest_encryption_state().await?.is_encrypted(){return Err("encryption".into())}
- *room=Some(r);return Ok(json!(true))
+ *repair=Default::default();*room=Some(r);return Ok(json!(true))
  }
  let r=room.as_ref().ok_or("room")?;
  if r.room_id().as_str()!=req["room"].as_str().ok_or("room")? || r.state()!=matrix_sdk::RoomState::Joined{return Err("membership".into())}
- if op=="verify"{c.encryption().recovery().recover(req["secret"].as_str().ok_or("secret")?).await?;}
- if op=="restore"{
+ if matches!(op,"verify"|"restore"){
+ stage("backup-check");
+ if !c.encryption().backups().fetch_exists_on_server().await?{stage("backup-missing");return Err("missing".into())}
+ stage("verify");
  c.encryption().recovery().recover(req["secret"].as_str().ok_or("secret")?).await?;
- c.encryption().backups().download_room_keys_for_room(r.room_id()).await?;
  }
  if op=="timeline"{tokio::time::timeout(Duration::from_secs(5),sync(c)).await??;}else{sync(c).await?;}
  if r.state()!=matrix_sdk::RoomState::Joined || !matches!(c.encryption().verification_state().get(),VerificationState::Verified)||!c.encryption().backups().are_enabled().await || !r.latest_encryption_state().await?.is_encrypted(){return Err("locked".into())}
+ if op=="restore"{c.encryption().backups().download_room_keys_for_room(r.room_id()).await?;}
  match op{
  "restore"|"verify"=>Ok(json!(true)),
  "send"=>{
@@ -156,13 +159,20 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  Ok(json!(sent.response.event_id))
  },
  "timeline"=>{
- let mut rows=vec![];
+ let mut rows=vec![];let mut missing=vec![];
  for e in r.messages(matrix_sdk::room::MessagesOptions::backward()).await?.chunk{
  let v:Value=serde_json::from_str(e.raw().json().get())?;
- if v["type"]=="m.room.encrypted"{rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"type":"locked","body":"Encrypted message unavailable"}));continue}
+ if v["type"]=="m.room.encrypted"{
+ if v["content"]["algorithm"]=="m.megolm.v1.aes-sha2" && let Some(key)=v["content"]["session_id"].as_str() && missing.len()<32 && key.len()==43 {
+ missing.push(key.to_owned());
+ }
+ rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"type":"locked","body":"Encrypted message unavailable"}));continue}
  if v["type"]!="m.room.message" || !v["content"]["body"].is_string(){continue}
  let content=&v["content"];
  rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"body":content["body"],"type":content["msgtype"],"mime":content["info"]["mimetype"]}));
+ }
+ if repair.poll(c,r,&missing){
+ for row in &mut rows{if row["type"]=="locked"{row["body"]=json!("Syncing encrypted history…");}}
  }
  rows.reverse();Ok(json!(rows))
  },
