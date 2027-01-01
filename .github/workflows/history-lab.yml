@@ -6,7 +6,7 @@ jobs:
   android-login:
     if: github.ref == 'refs/heads/qa/restore-dev114'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -96,4 +96,5 @@ jobs:
             /tmp/trace-second.png
             /tmp/trace-scroll.png
             /tmp/trace-third.png
+            /tmp/trace-refresh.png
           retention-days: 3

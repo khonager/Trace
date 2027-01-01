@@ -82,6 +82,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       await task();
     } on SignInFailure catch (failure) {
       error = failure.label;
+      if(page=='startup'&&failure.stage=='recheck'){
+        failures++;
+        timer?.cancel();
+        timer=Timer(delay,(){if(mounted&&active&&page=='startup')unawaited(run(start));});
+      }
     } on TimeoutException {
       error = 'Sign-in timed out. Try again.';
     } catch (_) {

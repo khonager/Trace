@@ -36,6 +36,20 @@ def start(port, tls, password):
                 return
             data=self.rfile.read(size)
             path=self.path.partition('?')[0]
+            from pathlib import Path
+            expired=Path('/tmp/lab-expired')
+            outage=Path('/tmp/lab-refresh-down')
+            if expired.exists() and (path.endswith('/whoami') or (path.endswith('/refresh') and outage.exists())):
+                refresh=path.endswith('/refresh')
+                if refresh:
+                    Path('/tmp/lab-refresh-observed').touch()
+                body=json.dumps({'errcode':'M_UNKNOWN' if refresh else 'M_UNKNOWN_TOKEN','error':'fixture'}).encode()
+                self.send_response(503 if refresh else 401)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path.endswith('/sync'):
                 from pathlib import Path
                 import time
@@ -62,6 +76,9 @@ def start(port, tls, password):
             stage='login' if path.endswith('/login') else 'versions' if path.endswith('/versions') else 'sync' if path.endswith('/sync') else 'matrix'
             if stage=='login' and self.command=='POST':
                 obj=json.loads(data)
+                obj['refresh_token']=True
+                data=json.dumps(obj).encode()
+                self.headers.replace_header('Content-Length',str(len(data)))
                 print('LAB login input user_matches=%s password_matches=%s'%(obj.get('identifier',{}).get('user')=='alpha',obj.get('password')==password),flush=True)
             conn=HTTPConnection('127.0.0.1',port,timeout=45)
             try:
@@ -69,6 +86,11 @@ def start(port, tls, password):
                 response=conn.getresponse()
                 body=response.read(4*1024*1024+1)
                 assert len(body)<=4*1024*1024
+                if stage=='login' and self.command=='POST' and response.status==200:
+                    assert json.loads(body).get('refresh_token')
+                if path.endswith('/refresh') and response.status==200:
+                    expired.unlink(missing_ok=True)
+                    print('LAB Android Synapse refresh succeeded',flush=True)
                 if stage!='matrix' or response.status>=400:
                     print('LAB HTTP',stage,response.status,flush=True)
                 self.send_response(response.status)
