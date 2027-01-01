@@ -211,7 +211,7 @@ async fn scenario() -> Result<()> {
     println!("LAB clean stores and logins");
     a.open().await?;
     b.open().await?;
-    let created=a.post("createRoom",json!({"is_direct":true,"preset":"private_chat","invite":["@bravo:localhost"],"initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
+    let created=a.post("createRoom",json!({"name":"HistoryLab","is_direct":true,"preset":"private_chat","invite":["@bravo:localhost"],"initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
     let id = created["room_id"].as_str().unwrap();
     sync(&b.c()).await?;
     b.post(&format!("join/{id}"), json!({})).await?;
@@ -253,6 +253,11 @@ async fn scenario() -> Result<()> {
         .await??;
     }
     println!("LAB encrypted backup steady");
+    if std::env::var_os("TRACE_LAB_EMULATOR").is_some() {
+        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(root().join("approval"))?;
+        f.write_all(recovery.as_bytes())?;
+        return Ok(());
+    }
     let mut sister = Phone::new("alpha", "fresh");
     sister.open().await?;
     sister.select(id).await?;

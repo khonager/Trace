@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='trace-history-') as tmp:
         sock.bind(('127.0.0.1',0))
         port=sock.getsockname()[1]
     origin=f'http://127.0.0.1:{port}'
-    password=secrets.token_urlsafe(36)
+    password=secrets.token_hex(24)
     (root/'homeserver.yaml').write_text(f"""server_name: localhost
 report_stats: false
 listeners:
@@ -48,6 +48,20 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
     for file in ['fixture.png','fixture.ogg']:
         data=(root/file).read_bytes()
         print(file,len(data),hashlib.sha256(data).hexdigest(),flush=True)
+    mobile = os.environ.get('TRACE_LAB_EMULATOR') == '1'
+    if mobile:
+        tls = pathlib.Path(os.environ['RUNNER_TEMP'])
+        cfg = root/'homeserver.yaml'
+        cfg.write_text(cfg.read_text().replace('database:\n', f""" - port: 18443
+   type: http
+   tls: true
+   bind_addresses: ['127.0.0.1']
+   resources:
+    - names: [client]
+tls_certificate_path: {tls}/host.pem
+tls_private_key_path: {tls}/host.key
+database:
+""",1))
     server=sp.Popen([sys.executable,'-m','synapse.app.homeserver','-c','homeserver.yaml'],cwd=root,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     try:
         for _ in range(150):
@@ -67,6 +81,9 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
         for line in result.stdout.splitlines():
             if line.startswith(('LAB ','test result:')):print(line)
         if result.returncode:sys.exit(result.returncode)
+        if mobile:
+            from phone import exercise
+            exercise(password,(root/'approval').read_text())
     finally:
         server.terminate()
         server.wait(timeout=12)

@@ -1,0 +1,23 @@
+set -euo pipefail
+# Only for this disposable, non-distributed emulator build.
+test "$GITHUB_REF" = refs/heads/qa/android-history-111
+main=android/app/src/main
+mkdir -p "$main/res/raw" "$main/res/xml"
+ca="$main/res/raw/lab_ca.pem"
+openssl req -x509 -nodes -newkey rsa:2048 -keyout "$RUNNER_TEMP/ca.key" -out "$ca" -days 1 -subj /CN=TraceLab -addext basicConstraints=critical,CA:TRUE 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/host.key" -out "$RUNNER_TEMP/host.csr" -subj /CN=localhost 2>/dev/null
+openssl x509 -req -in "$RUNNER_TEMP/host.csr" -CA "$ca" -CAkey "$RUNNER_TEMP/ca.key" -set_serial 2 -out "$RUNNER_TEMP/host.pem" -days 1 -extfile <(printf "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n")
+openssl verify -verify_hostname localhost -CAfile "$ca" "$RUNNER_TEMP/host.pem"
+cat > "$main/res/xml/lab_tls.xml" <<'XML'
+<network-security-config>
+ <domain-config cleartextTrafficPermitted="false">
+  <domain>localhost</domain>
+  <trust-anchors><certificates src="@raw/lab_ca"/></trust-anchors>
+ </domain-config>
+</network-security-config>
+XML
+sed -i 's/<application$/<application android:networkSecurityConfig="@xml\/lab_tls"/' "$main/AndroidManifest.xml"
+grep -q networkSecurityConfig "$main/AndroidManifest.xml"
+python3 -m venv "$RUNNER_TEMP/lab"
+"$RUNNER_TEMP/lab/bin/pip" install -q matrix-synapse==1.167.1 imageio-ffmpeg
+ln -s "$("$RUNNER_TEMP/lab/bin/python" -c 'import imageio_ffmpeg as f;print(f.get_ffmpeg_exe())')" "$RUNNER_TEMP/lab/bin/ffmpeg"
