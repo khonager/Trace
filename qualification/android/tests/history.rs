@@ -268,6 +268,13 @@ async fn scenario() -> Result<()> {
                 b.encrypted(&row["id"]).await?;
                 b.send("freshpeer").await?;
                 println!("LAB peer decrypted Android ciphertext and replied encrypted");
+                for _ in 0..70 {
+                    if root().join("away").exists(){break}
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                if !root().join("away").exists(){return Err("navigation".into())}
+                b.send("whileaway").await?;
+                std::fs::write(root().join("sent"),b"ok")?;
                 return Ok(())
             }
             tokio::time::sleep(Duration::from_secs(1)).await;

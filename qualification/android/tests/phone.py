@@ -60,7 +60,7 @@ def fill(index, value):
     shell('sh',body=('input text '+value.replace(' ','%s')+'\n').encode())
 
 
-def exercise(password):
+def exercise(password,root):
     shell('settings','put','secure','show_ime_with_hard_keyboard','0')
     shell('wm','size','1080x2340')
     shell('wm','density','360')
@@ -87,17 +87,23 @@ def exercise(password):
     find('freshpeer',timeout=80)
     print('LAB Android new messages both ways rendered without recovery',flush=True)
     def back():
-        shell('input','keyevent','KEYCODE_BACK')
-        find('Chats')
+        tap(find('Back',timeout=14))
+        find('Refresh chats',timeout=12)
     def capture(name):
         from pathlib import Path
         Path('/tmp/trace-'+name+'.png').write_bytes(sp.check_output(['adb','exec-out','screencap','-p']))
     back()
     tap(find('SecondLab'))
     find('No recent messages')
+    (root/'away').touch()
+    for _ in range(25):
+        if (root/'sent').exists():break
+        time.sleep(1)
+    assert (root/'sent').exists()
     back()
     tap(find('HistoryLab'))
     find('freshpeer')
+    find('whileaway')
     capture('warm')
     back()
     shell('input','keyevent','KEYCODE_WAKEUP')
@@ -105,6 +111,7 @@ def exercise(password):
     try:
         tap(find('HistoryLab'))
         find('freshpeer',timeout=12)
+        find('Offline or delayed. Showing recent messages.',timeout=35)
         capture('offline')
         print('LAB offline warm room visible',flush=True)
     finally:

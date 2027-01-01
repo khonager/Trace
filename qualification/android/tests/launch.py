@@ -79,7 +79,7 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
             ingress=start(port,tls,password)
             def guest():
                 for _ in range(80):
-                    if (root/'ready').exists():return exercise(password)
+                    if (root/'ready').exists():return exercise(password,root)
                     time.sleep(1)
                 raise RuntimeError("peer not ready")
             pool=ThreadPoolExecutor(max_workers=1)
