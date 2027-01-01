@@ -3575,6 +3575,7 @@ dependencies = [
  "jni",
  "matrix-sdk",
  "matrix-sdk-crypto",
+ "oauth2",
  "rustls-platform-verifier",
  "serde_json",
  "tokio",
