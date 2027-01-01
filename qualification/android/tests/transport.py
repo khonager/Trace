@@ -36,6 +36,16 @@ def start(port, tls, password):
                 return
             data=self.rfile.read(size)
             path=self.path.partition('?')[0]
+            if path.endswith('/sync'):
+                from pathlib import Path
+                import time
+                if Path('/tmp/lab-sync-stall').exists():
+                    pending=Path('/tmp/lab-sync-waiting')
+                    pending.touch()
+                    for _ in range(100):
+                        if not Path('/tmp/lab-sync-stall').exists():break
+                        time.sleep(.25)
+                    pending.unlink(missing_ok=True)
             if path.endswith('/whoami'):
                 from pathlib import Path
                 if Path('/tmp/lab-mismatch').exists():

@@ -281,6 +281,7 @@ async fn scenario() -> Result<()> {
     a.restart().await?;
     a.text(&sent,"outbound").await?;
     if std::env::var("TRACE_LAB_EMULATOR").is_ok(){
+        a.post("createRoom",json!({"name":"ThirdLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
         let second=a.post("createRoom",json!({"name":"SecondLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
         std::fs::write(root().join("ready"),b"ok")?;
         for _ in 0..135 {

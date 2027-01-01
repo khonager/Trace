@@ -111,6 +111,13 @@ def exercise(password,root):
     find('whileaway')
     capture('warm')
     back()
+    tap(find('ThirdLab'))
+    find('No recent messages')
+    fill(0,'bringumbrella')
+    tap(find('Send'))
+    find('bringumbrella')
+    time.sleep(3)
+    back()
     shell('input','keyevent','KEYCODE_WAKEUP')
     sp.check_call(['adb','reverse','--remove','tcp:18443'])
     try:
@@ -138,7 +145,11 @@ def exercise(password,root):
         back()
         tap(find('HistoryLab'))
         find('whileaway',timeout=14)
-        print('LAB two offline rooms reopened after process death and navigation',flush=True)
+        back()
+        tap(find('ThirdLab'))
+        find('bringumbrella',timeout=14)
+        capture('third')
+        print('LAB three rooms reopened offline after restart with 48h-old records',flush=True)
         print('LAB offline warm room visible',flush=True)
     finally:
         sp.check_call(['adb','reverse','tcp:18443','tcp:18443'])
@@ -158,6 +169,23 @@ def exercise(password,root):
     find('freshpeer')
     shell('am','force-stop',app)
     from pathlib import Path
+    delay=Path('/tmp/lab-sync-stall')
+    waiting=Path('/tmp/lab-sync-waiting')
+    delay.touch()
+    try:
+        start()
+        node=find('ThirdLab')
+        for _ in range(40):
+            if waiting.exists():break
+            time.sleep(.25)
+        assert waiting.exists()
+        before=time.monotonic()
+        tap(node)
+        find('bringumbrella',timeout=10)
+        assert waiting.exists()
+        print('LAB local read during held sync including UI automation ms',int(1000*(time.monotonic()-before)),flush=True)
+        shell('am','force-stop',app)
+    finally:delay.unlink()
     lag=Path('/tmp/lab-timeout')
     lag.touch()
     try:

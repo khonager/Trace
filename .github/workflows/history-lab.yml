@@ -45,6 +45,14 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --test history --no-run
           export PATH="$RUNNER_TEMP/lab/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
           python tests/launch.py
+          # Backdate only our synthetic offline timestamps, not auth or device clocks.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src/lib.rs')
+          src=p.read_text()
+          assert src.count('now(),&rows,limited')==1
+          p.write_text(src.replace('now(),&rows,limited','now()-172800,&rows,limited').replace('if binding!=format!("timeline:', 'assert!(now()-_saved_at>=172800);if binding!=format!("timeline:'))
+          PY
           bash build.sh x86_64-linux-android
           sed -i "s/('arm64-v8a','AArch64'),//" verify.py
           python3 verify.py
@@ -87,4 +95,5 @@ jobs:
             /tmp/trace-offline.png
             /tmp/trace-second.png
             /tmp/trace-scroll.png
+            /tmp/trace-third.png
           retention-days: 3
