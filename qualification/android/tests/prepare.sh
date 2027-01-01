@@ -17,7 +17,7 @@ cat > "$main/res/xml/network_security_config.xml" <<'XML'
   <trust-anchors><certificates src="system"/></trust-anchors>
  </base-config>
  <domain-config cleartextTrafficPermitted="false">
-  <domain>localhost</domain>
+  <domain includeSubdomains="false">localhost</domain>
   <trust-anchors><certificates src="@raw/lab_ca"/></trust-anchors>
  </domain-config>
 </network-security-config>
