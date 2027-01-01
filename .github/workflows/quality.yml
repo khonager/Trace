@@ -20,7 +20,7 @@ jobs:
       - run: flutter test
 
   android-login:
-    if: github.ref == 'refs/heads/qa/mas-return-111'
+    if: github.ref == 'refs/heads/qa/mas-browser-111'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
