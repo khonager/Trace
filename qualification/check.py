@@ -22,15 +22,7 @@ for _ in range(32):
  if tapped and any(n.get('package') in ['com.android.chrome','com.android.browser','org.chromium.chrome'] for n in nodes):
   browser_pkg=next(n.get('package') for n in nodes if n.get('package') in ['com.android.chrome','com.android.browser','org.chromium.chrome'])
   print('External browser reached:',browser_pkg)
-  break
- labels=' '.join(n.get('text','')+' '+n.get('content-desc','') for n in nodes)
- # Some Chrome builds omit web content in the accessibility tree. The fixture
- # fills the whole page with its only link; require loopback address and GET.
- if ReturnPage.loaded and '127.0.0.1:18888' in labels and any(n.get('package')==browser_pkg for n in nodes) and not any(x in labels for x in ['Welcome to Chrome','Choose an app','Open with','Privacy','Use without an account']):
-  size=adb('shell','wm','size').decode().strip().splitlines()[-1]
-  w,h=map(int,re.search(r'(\d+)x(\d+)',size).groups())
-  adb('shell','input','tap',str(w//2),str(h//2))
-  print('Actual local page linked via verified browser viewport')
+  original_pid=adb('shell','pidof','chat.trace.client').strip()
   break
  for n in nodes:
   label=n.get('content-desc','')+' '+n.get('text','')
@@ -53,9 +45,9 @@ class ReturnPage(BaseHTTPRequestHandler):
  loaded=False
  def do_GET(self):
   ReturnPage.requests+=1
-  if self.path=='/':ReturnPage.loaded=True
-  body=b'<html><head><title>Synthetic Trace Callback</title></head><body><a style="font-size:36px;display:flex;position:fixed;inset:0;align-items:center;justify-content:center" href="com.github.khonager.trace:/login?code=synthetic">Return to Trace</a></body></html>'
-  self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(body)
+  if self.path.startswith('/?probe='):ReturnPage.loaded=True
+  body=b'<html><head><title>Synthetic Trace Callback</title></head><body><a style="font-size:36px;display:flex;position:fixed;inset:0;align-items:center;justify-content:center" href="com.github.khonager.trace:/login?code=synthetic&amp;state=wrong">Return to Trace</a></body></html>'
+  self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body)
  def log_message(self,*args):pass
 server=ThreadingHTTPServer(('127.0.0.1',0),ReturnPage)
 Thread(target=server.serve_forever,daemon=True).start()
@@ -63,7 +55,7 @@ Thread(target=server.serve_forever,daemon=True).start()
 adb('shell','input','keyevent','KEYCODE_HOME')
 adb('reverse', 'tcp:18888', f'tcp:{server.server_port}')
 def open_return():
- adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d','http://127.0.0.1:18888/','-p',browser_pkg)
+ adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d','http://127.0.0.1:18888/?probe=warm','-p',browser_pkg)
 open_return()
 # Only dismiss the synthetic emulator browser's optional first-run screens;
 # never approve an account, sync, password, or other real authorization.
@@ -80,6 +72,15 @@ for _ in range(24):
   adb('shell','input','tap',str((x+X)//2),str((y+Y)//2))
   print('Actual cross-task browser return link tapped; local requests:',ReturnPage.requests)
   assert ReturnPage.requests>0
+  break
+ labels=' '.join(n.get('text','')+' '+n.get('content-desc','') for n in nodes)
+ # Some Chrome builds omit web content in the accessibility tree. The fixture
+ # fills the whole page with its only link; require loopback address and GET.
+ if ReturnPage.loaded and ('127.0.0.1:18888' in labels or 'Synthetic Trace Callback' in labels) and any(n.get('package')==browser_pkg for n in nodes) and not any(x in labels for x in ['Welcome to Chrome','Choose an app','Open with','Privacy','Use without an account']):
+  size=adb('shell','wm','size').decode().strip().splitlines()[-1]
+  w,h=map(int,re.search(r'(\d+)x(\d+)',size).groups())
+  adb('shell','input','tap',str(w//2),str(h//2))
+  print('Actual local page linked via verified browser viewport')
   break
  for n in nodes:
   label=(n.get('text','') or n.get('content-desc','')).strip()
@@ -104,7 +105,8 @@ for _ in range(24):
   nodes=list(ET.fromstring(adb('exec-out','cat','/sdcard/ui.xml')).iter('node'))
  except Exception:continue
  labels=' '.join(n.get('content-desc','')+' '+n.get('text','') for n in nodes)
- if 'Browser return could not be verified' in labels and 'Continue to Matrix.org' in labels:
+ if 'Browser return could not be verified' in labels and 'Continue to Matrix.org' in labels and 'Waiting for you' not in labels:
+  assert original_pid and original_pid==adb('shell','pidof','chat.trace.client').strip(), 'Trace process was replaced'
   print('Real browser link delivered; invalid synthetic callback safely rejected; retry visible')
   break
  if ('Trace' in labels and ('Open' in labels or 'Launch' in labels)):
@@ -113,3 +115,23 @@ for _ in range(24):
    x,y,X,Y=map(int,re.findall('[0-9]+',button.get('bounds')))
    adb('shell','input','tap',str((x+X)//2),str((y+Y)//2))
 else:raise SystemExit('Real browser callback did not reach validated retry state')
+
+# Resuming the same activity must not consume the old callback again.
+adb('shell','input','keyevent','KEYCODE_HOME')
+adb('shell','am','start','-W','-n','chat.trace.client/.MainActivity')
+time.sleep(2)
+def trace_login_visible():
+ adb('shell','uiautomator','dump','/sdcard/ui.xml')
+ nodes=ET.fromstring(adb('exec-out','cat','/sdcard/ui.xml')).iter('node')
+ labels=' '.join(n.get('content-desc','')+' '+n.get('text','') for n in nodes if n.get('package')=='chat.trace.client')
+ return 'Continue to Matrix.org' in labels and 'Waiting for you' not in labels
+assert trace_login_visible()
+print('Warm resume returned to idle sign-in')
+# Supplemental cold-start check. A dead process has no PKCE verifier.
+adb('shell','am','force-stop','chat.trace.client')
+adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d','com.github.khonager.trace:/login?code=synthetic','-p','chat.trace.client')
+for _ in range(8):
+ time.sleep(2)
+ if trace_login_visible():break
+else:raise SystemExit('Unexpected cold callback sign-in state')
+print('Cold orphaned return left sign-in available')
