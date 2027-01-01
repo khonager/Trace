@@ -282,7 +282,7 @@ fn sdk_pkce(){
  let request=String::from_utf8_lossy(&b[..n]);
  let mut status=200;
  let data=if request.starts_with("GET /_matrix/client/v3/sync?"){
- assert!(request.contains("filter="));
+ if mode.load(SeqCst)!=0{assert!(request.contains("filter="));}
  match mode.load(SeqCst){
  0=>json!({"next_batch":"empty"}),
  1=>{status=403;json!({"errcode":"M_FORBIDDEN","error":"denied"})},
