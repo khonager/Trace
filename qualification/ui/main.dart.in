@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -38,11 +39,43 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       secret = TextEditingController(),
       draft = TextEditingController();
   static const authReturn = MethodChannel('chat.trace/rust-auth-return');
-  final keys = RustDeviceKeys(
-    (k) => traceSecureStorage.read(key: k),
-    (k, v) => traceSecureStorage.write(key: k, value: v),
-  );
+  late RustDeviceKeys keys;
   late RustSandbox sdk;
+  static const pointer='trace.active.profile.v1';
+  String profile='', diagnostic='';
+  List<String>? original;
+  Future<void> configure(String id) async {
+    if(id.isNotEmpty&&!RegExp(r'^[a-f0-9]{32}$').hasMatch(id))throw StateError('profile');
+    final base=(await getApplicationSupportDirectory()).path;
+    final root=id.isEmpty?base:'$base/profile-$id';
+    String name(String k)=>id.isEmpty?k:'$k.$id';
+    keys=RustDeviceKeys((k)=>traceSecureStorage.read(key:name(k)),(k,v)=>traceSecureStorage.write(key:name(k),value:v));
+    sdk=RustSandbox('libtrace_sandbox.so',keys.unlock,root)..expected=original;
+    profile=id;
+  }
+  Future<void> reconnect() async {
+    timer?.cancel();
+    await sdk.close();
+    final binding=await sdk.binding();
+    original=binding;
+    hosted=binding.first==RustSandbox.origin;
+    server.text=binding.first;
+    user.clear();password.clear();
+    page='login';
+    if(hosted)await browser();
+  }
+  Future<void> freshProfile()async{
+    if(original==null)return;
+    final rng=Random.secure();
+    await configure(List.generate(16,(_)=>rng.nextInt(256).toRadixString(16).padLeft(2,'0')).join());
+  }
+  Future<void> activate()async{
+    if(original==null)return;
+    if(sdk.me!=original!.last)throw StateError('account');
+    await traceSecureStorage.write(key:pointer,value:profile);
+    original=null;diagnostic='';offline=false;failures=0;
+  }
+  List rooms = [];
   List rooms = [];
   List<MatrixMessage> rows = [];
   String page = 'startup', error = '', title = '', progress = '';
@@ -56,9 +89,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   }
 
   Future<void> start() async {
-    final root = (await getApplicationSupportDirectory()).path;
-    sdk = RustSandbox('libtrace_sandbox.so', keys.unlock, root);
-    if (await File('$root/trace-rust-v3/auth.v1').exists()) {
+    original=null;
+    await configure(await traceSecureStorage.read(key:pointer)??'');
+    if (await File('${sdk.root}/trace-rust-v3/auth.v1').exists()) {
       reportProgress('Opening Trace…');
       await sdk.initialize();
       final saved=await sdk.local();
@@ -82,6 +115,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       await task();
     } on SignInFailure catch (failure) {
       error = failure.label;
+      if(page=='startup'&&failure.stage=='sync-auth')diagnostic=failure.detail;
       if(page=='startup'&&failure.stage=='recheck'){
         failures++;
         timer?.cancel();
@@ -113,6 +147,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   Future<void> browser() async {
     reportProgress('Opening secure storage…');
     loginError = 'Secure storage unavailable. Unlock your phone and retry.';
+    await freshProfile();
     if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
     }
@@ -164,6 +199,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       pending = null;
       reportProgress('Verifying browser return and saving your session…');
       await sdk.finish(redirect);
+      await activate();
       page = 'rooms';
       await list();
     } finally {
@@ -203,10 +239,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       throw FormatException();
     }
     loginError = 'Secure storage unavailable. Unlock your phone and retry.';
+    await freshProfile();
     if (await keys.read(RustDeviceKeys.name) == null) {
       await keys.provisionFresh();
     }
     loginError = 'Could not start native sign-in.';
+    if(original!=null&&uri.toString()!=original!.first)throw SignInFailure('Use your original server.');
     final pw = password.text;
     password.clear();
     await sdk.login(
@@ -217,6 +255,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       ),
       '',
     );
+    await activate();
     page = 'rooms';
     await list();
   }
@@ -230,6 +269,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     purge();
     offline=false;
     page='startup';
+    if(failure.stage=='sync-auth')diagnostic=failure.detail;
     error=failure.label;
   }
 
@@ -519,13 +559,18 @@ class _Home extends State<Home> with WidgetsBindingObserver {
               Expanded(
                 child: ListView(
                   children: [
+                    if(page=='startup'&&!busy&&diagnostic.isNotEmpty)...[
+                      const Text('Sign in with the same account to start a new device session. Previous data stays on this phone. Some earlier messages may remain locked.'),
+                      action('Sign in again',reconnect),
+                      TextButton(onPressed:()=>Clipboard.setData(ClipboardData(text:'Trace Android session: $diagnostic')),child:Text('Copy diagnostic · $diagnostic')),
+                    ],
                     if (page == 'startup' && !busy)
                       action('Try again', start),
                     if (page == 'login') ...[
                       const Text(
                         'Sign in with your existing account.',
                       ),
-                      SwitchListTile(
+                      if(original==null)SwitchListTile(
                         title: const Text('Matrix.org • browser sign-in'),
                         value: hosted,
                         onChanged: busy
@@ -547,7 +592,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                           child: const Text('Cancel sign-in'),
                         ),
                       if (!hosted) ...[
-                        field('Matrix server', server),
+                        if(original==null)field('Matrix server', server),
                         field('Username', user),
                         field('Password', password, hide: true),
                         action('Sign in', login),

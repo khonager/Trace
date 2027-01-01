@@ -189,20 +189,22 @@ type Reader=std::sync::Arc<(Client,XChaCha20Poly1305)>;
 static READER:Mutex<Option<Reader>>=Mutex::new(None);
 static SESSION:Mutex<Option<Session>>=Mutex::new(None);
 static RT:OnceLock<tokio::runtime::Runtime>=OnceLock::new();
+thread_local! {static DETAIL:std::cell::Cell<&'static str>=const{std::cell::Cell::new("session")};}
+fn rejected(label:&'static str)->&'static str{DETAIL.with(|v|v.set(label));"sync-auth"}
 fn refresh_failure(err:&matrix_sdk::RefreshTokenError)->&'static str{
  use matrix_sdk::{RefreshTokenError as R,authentication::oauth::OAuthError as O};
  use oauth2::{RequestTokenError as T,basic::BasicErrorResponseType as B};
  match err{
- R::RefreshTokenRequired=>return "sync-auth",
+ R::RefreshTokenRequired=>return rejected("no-refresh-token"),
  R::MatrixAuth(h)=>{
  if let Some(api)=h.as_client_api_error(){
- return match api.status_code.as_u16(){401|403=>"sync-auth",429=>"sync-rate",500..=599=>"sync-server",_=>"sync-refresh"}
+ return match api.status_code.as_u16(){401=>rejected("refresh-401"),403=>rejected("refresh-403"),429=>"sync-rate",500..=599=>"sync-server",_=>"sync-refresh"}
  }
  },
  R::OAuth(o)=>match o.as_ref(){
  O::SessionMismatch=>return "identity",
  O::RefreshToken(T::ServerResponse(response))=>return match response.error(){
- B::InvalidGrant=>"sync-auth",
+ B::InvalidGrant=>rejected("oauth-invalid-grant"),
  B::Extension(code) if matches!(code.as_str(),"temporarily_unavailable"|"server_error")=>"sync-server",
  _=>"sync-refresh"
  },
@@ -225,7 +227,7 @@ fn refresh_failure(err:&matrix_sdk::RefreshTokenError)->&'static str{
 fn sync_failure(e:&matrix_sdk::Error)->&'static str{
  use matrix_sdk::{Error as E,HttpError as H};
  if let Some(api)=e.as_client_api_error(){
- return match api.status_code.as_u16(){401=>"sync-auth",403=>"sync-scope",429=>"sync-rate",500..=599=>"sync-server",_=>"sync-http"}
+ return match api.status_code.as_u16(){401=>rejected("api-401"),403=>"sync-scope",429=>"sync-rate",500..=599=>"sync-server",_=>"sync-http"}
  }
  match e{
  E::Http(h)=>match h.as_ref(){
@@ -234,7 +236,7 @@ fn sync_failure(e:&matrix_sdk::Error)->&'static str{
  H::Reqwest(_)=>"sync-network",
  H::Api(_)=>"sync-response",
  _=>"sync-http"},
- E::AuthenticationRequired=>"sync-auth",
+ E::AuthenticationRequired=>rejected("sdk-auth-required"),
  E::StateStore(_)|E::Io(_)|E::EventCacheStore(_)=>"sync-store",
  E::CryptoStoreError(_)|E::NoOlmMachine|E::BadCryptoStoreState|E::OlmError(_)|E::MegolmError(_)=>"sync-crypto",
  E::SerdeJson(_)=>"sync-response",
@@ -250,7 +252,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let op=req["op"].as_str().ok_or("operation")?;
  if op=="cancel"{PENDING.lock().unwrap().take();return Ok(json!(true))}
  if op=="close"{PENDING.lock().unwrap().take();slot.take();return Ok(json!(true))}
- if matches!(op,"open"|"resume"|"begin"|"finish") && slot.is_none(){
+ if matches!(op,"binding"|"open"|"resume"|"begin"|"finish") && slot.is_none(){
  stage("storage");let root=std::path::PathBuf::from(req["root"].as_str().ok_or("storage")?);
  if !root.is_absolute(){return Err("storage".into())}
  let dir=root.join("trace-rust-v3");
@@ -258,7 +260,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let key:[u8;32]=serde_json::from_value(req["vault"].clone())?;
  let cipher=XChaCha20Poly1305::new((&key).into());
  let db=req["db"].as_str().filter(|v|v.len()>=40).ok_or("locked")?;
- let (server,restore)=if op=="resume"{
+ let (server,restore)=if op=="resume"||op=="binding"{
  for path in ["matrix-sdk-state.sqlite3","matrix-sdk-crypto.sqlite3","auth.v1"]{
  let meta=dir.join(path).symlink_metadata()?;
  if !meta.is_file() || meta.len()<40{return Err("missing".into())}
@@ -273,6 +275,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }else{AuthSession::Matrix(serde_json::from_value::<MatrixSession>(raw)?)};
  stage("identity");
  if sess.meta().user_id.as_str()!=account{return Err("identity".into())}
+ if op=="binding"{return Ok(json!([origin,account]))}
  (origin,Some((sess,identity)))
  }else{
  if dir.join("auth.v1").exists(){return Err("exists".into())}
@@ -331,6 +334,10 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  // Save the validated session before loading rooms. Encryption verification and
  // backup verification applies only to explicit history recovery and media.
  if op=="open"||op=="finish"{
+ if let Some(expected)=req.get("expected"){
+ stage("different");
+ if expected[0]!=server||expected[1]!=c.user_id().ok_or("identity")?.as_str(){return Err("different".into())}
+ }
  stage("save");persist(&c,&server,&dir,&cipher,&identity)?;
  }
  if op!="resume" && c.session_tokens().is_some_and(|t|t.refresh_token.is_some()){stage("save");install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
@@ -511,7 +518,7 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  READER.lock().map_err(|_|"lock")?.take();
  if let Some(session)=slot.take(){deny(&session.client).await?;}
  }
- Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
+ Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get()),"detail":DETAIL.with(|v|v.get())})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
  CString::new(output.to_string()).unwrap().into_raw()
@@ -571,7 +578,8 @@ fn sdk_pkce(){
  _=>{mode.store(0,SeqCst);continue}
  }
  }else if request.starts_with("POST /token "){
- if request.contains("grant_type=refresh_token")&&mode.load(SeqCst)==6{status=400;json!({"error":"invalid_grant"})}
+ if request.contains("grant_type=refresh_token")&&request.contains("refresh_token=renew2")&&mode.load(SeqCst)==7{json!({"access_token":"access3","refresh_token":"renew3","token_type":"Bearer","expires_in":3600})}
+ else if request.contains("grant_type=refresh_token")&&mode.load(SeqCst)==6{status=400;json!({"error":"invalid_grant"})}
  else if request.contains("grant_type=refresh_token")&&mode.load(SeqCst)==5{status=503;json!({"error":"temporarily_unavailable"})}
  else if request.contains("grant_type=refresh_token")&&request.contains("refresh_token=renew1"){json!({"access_token":"access2","refresh_token":"renew2","token_type":"Bearer","expires_in":3600})}
  else if request.contains("code_verifier="){json!({"access_token":"access1","refresh_token":"renew1","token_type":"Bearer","expires_in":3600})}else{json!({})}
@@ -607,6 +615,17 @@ fn sdk_pkce(){
  let next=Client::builder().homeserver_url(&origin.clone()).build().await.unwrap();
  next.restore_session(AuthSession::OAuth(Box::new(restored))).await.unwrap();
  assert!(next.access_token().as_deref()==Some("access2")&&next.session_tokens().unwrap().refresh_token.as_deref()==Some("renew2"));
+ install(&next,origin.clone(),dir.clone(),cipher.clone(),"synthetic".into()).unwrap();
+ control.store(7,SeqCst);
+ next.refresh_access_token().await.unwrap();
+ let blob=std::fs::read(dir.join("auth.v1")).unwrap();
+ let plain=cipher.decrypt(XNonce::from_slice(&blob[..24]),&blob[24..]).unwrap();
+ let v:Value=serde_json::from_slice(&plain).unwrap();
+ let restored:OAuthSession=serde_json::from_value(v[2]["oauth"].clone()).unwrap();
+ let reopened=Client::builder().homeserver_url(&origin).build().await.unwrap();
+ reopened.restore_session(AuthSession::OAuth(Box::new(restored))).await.unwrap();
+ assert!(reopened.session_tokens().unwrap().refresh_token.as_deref()==Some("renew3"));
+ println!("LAB two consecutive OAuth rotations and secure reopens passed");
  control.store(6,SeqCst);
  assert_eq!(refresh_failure(&next.refresh_access_token().await.unwrap_err()),"sync-auth");
  println!("LAB OAuth invalid grant rejected");

@@ -240,6 +240,22 @@ impl Phone {
     }
 }
 async fn scenario() -> Result<()> {
+    if std::env::var("TRACE_REAUTH_PEER").is_ok(){
+        let mut peer=Phone::new("bravo","replacement-peer");
+        peer.open().await?;
+        let room=std::fs::read_to_string(root().join("peerroom"))?;
+        peer.select(&room).await?;
+        for _ in 0..100{
+            let rows=peer.rows().await?;
+            if let Some(row)=rows.as_array().unwrap().iter().find(|v|v["body"]=="freshagain"){
+                peer.encrypted(&row["id"]).await?;
+                peer.send("receivedagain").await?;
+                return Ok(())
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        return Err("reauth peer timeout".into())
+    }
     let (bounded,limited)=merge(vec![],(0..4100).map(|i|json!({"id":i.to_string(),"time":i})).collect(),false);
     assert!(limited && bounded.len()==4096);
     let (bounded,limited)=merge(vec![],(0..100).map(|i|json!({"id":i.to_string(),"time":i,"body":"x".repeat(32000)})).collect(),false);
@@ -252,6 +268,7 @@ async fn scenario() -> Result<()> {
     b.open().await?;
     let created=a.post("createRoom",json!({"name":"HistoryLab","is_direct":true,"preset":"private_chat","invite":["@bravo:localhost"],"initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
     let id = created["room_id"].as_str().unwrap();
+    std::fs::write(root().join("peerroom"),id)?;
     sync(&b.c()).await?;
     b.post(&format!("join/{id}"), json!({})).await?;
     a.select(id).await?;

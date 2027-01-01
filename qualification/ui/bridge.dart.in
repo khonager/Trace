@@ -17,9 +17,9 @@ abstract interface class SandboxBackend {
 }
 
 final class SignInFailure implements Exception {
-  SignInFailure(this.label,[this.stage=""]);
+  SignInFailure(this.label,[this.stage="",this.detail=""]);
   final String stage;
-  final String label;
+  final String label,detail;
 }
 
 Object _invoke(String library, Map<String, Object> input) {
@@ -60,6 +60,7 @@ Object _invoke(String library, Map<String, Object> input) {
               'sync-timeout': 'Encrypted chat sync timed out. Refresh chats.',
               'rooms-timeout': 'Chat list timed out. Refresh chats.',
               'rooms': 'Could not load encrypted chats. Refresh chats.',
+              'different':'That account is different. Choose the original account.',
               'identity': 'This session does not match the saved device. Access is blocked.',
               'sync-init': 'Encryption setup timed out. Refresh chats.',
               'sync-auth': 'This session is no longer active. Your local data is still here.',
@@ -83,7 +84,7 @@ Object _invoke(String library, Map<String, Object> input) {
               'save': 'Could not save the encrypted session.',
               'timeout': 'Server timed out. Retry sign-in.',
             }[data['failure']] ??
-            'Native session unavailable.',data['failure'] as String? ?? '');
+            'Native session unavailable.',data['failure'] as String? ?? '',data['detail'] as String? ?? '');
       }
       return data ?? (throw SignInFailure('Native client failed.'));
     } finally {
@@ -115,6 +116,8 @@ final class RustSandbox implements SandboxBackend {
     await _run({'op': 'cancel'});
   }
 
+  List<String>? expected;
+  Future<List<String>> binding() async => (await _run({'op':'binding',...await _keys()}) as List).cast<String>();
   final String root;
   String me = '', selected = '';
   Future<List> local() async => await _run({'op':'local'}) as List;
@@ -143,6 +146,7 @@ final class RustSandbox implements SandboxBackend {
 
   final String library;
   Future<Object> _run(Map<String, Object> request) {
+    if(expected!=null && (request['op']=='finish'||request['op']=='open'))request['expected']=expected!;
     request['root'] = root;
     request['direct']=true;
     request.putIfAbsent('room', () => selected);

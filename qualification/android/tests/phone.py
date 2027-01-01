@@ -240,8 +240,23 @@ def exercise(password,root):
     print('LAB Android restarted without recovery',flush=True)
 
 
-def revoked():
+def revoked(password):
     start()
     find('This session is no longer active. Your local data is still here.')
     find('Try again')
     print('LAB Android revoked session blocked at startup',flush=True)
+
+    tap(find('Sign in again'))
+    fill(0,'alpha')
+    fill(1,password)
+    tap(find('Sign in'))
+    tap(find('HistoryLab'))
+    fill(0,'freshagain')
+    tap(find('Send'))
+    find('receivedagain',timeout=75)
+    shell('am','force-stop',app)
+    start()
+    tap(find('HistoryLab'))
+    find('freshagain')
+    find('receivedagain')
+    print('LAB replacement session encrypted peer exchange and restart passed',flush=True)
