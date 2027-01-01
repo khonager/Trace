@@ -281,19 +281,26 @@ async fn scenario() -> Result<()> {
     a.restart().await?;
     a.text(&sent,"outbound").await?;
     if std::env::var("TRACE_LAB_EMULATOR").is_ok(){
-        a.post("createRoom",json!({"name":"SecondLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
+        let second=a.post("createRoom",json!({"name":"SecondLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
         std::fs::write(root().join("ready"),b"ok")?;
         for _ in 0..135 {
             let rows=b.rows().await?;
             if let Some(row)=rows.as_array().unwrap().iter().find(|row|row["body"]=="freshandroid"){
                 b.encrypted(&row["id"]).await?;
                 b.send("freshpeer").await?;
+                a.select(second["room_id"].as_str().unwrap()).await?;
+                for i in 0..8{
+                    a.r().send(RoomMessageEventContent::text_plain(format!("grocery{i}"))).await?;
+                }
                 println!("LAB peer decrypted Android ciphertext and replied encrypted");
                 for _ in 0..70 {
                     if root().join("away").exists(){break}
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 if !root().join("away").exists(){return Err("navigation".into())}
+                for i in 8..20{
+                    a.r().send(RoomMessageEventContent::text_plain(format!("grocery{i}"))).await?;
+                }
                 b.send("whileaway").await?;
                 std::fs::write(root().join("sent"),b"ok")?;
                 return Ok(())

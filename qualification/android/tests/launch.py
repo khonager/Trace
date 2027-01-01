@@ -92,7 +92,7 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
             check()
         if mobile:
             try:
-                future.result(timeout=150)
+                future.result(timeout=300)
                 # Revoke only alpha in this temporary loopback Synapse after the Android restart.
                 from http.client import HTTPConnection
                 from phone import revoked

@@ -326,8 +326,25 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let r=c.get_room(&id).ok_or("membership")?;
  if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted(){return Err("membership".into())}
  stage("sync-store");
- let (rows,limited)=read_room(c,&r,cipher).await?;
- return Ok(json!([visible(&rows),limited]))
+ // The SDK persists sync chunks. Room::messages pages are not inserted
+ // into that cache, so merge the separately sealed pages for this room.
+ let mut changes=vec![];
+ if let Some(cache)=c.event_cache(){
+ if let Ok((view,_guard))=cache.room(r.room_id()).await{
+ if let Ok(events)=view.events().await{
+ for e in events.iter().rev().take(MAX_ROWS){
+ if let Ok(v)=serde_json::from_str::<Value>(e.raw().json().get()){
+ if let Some(row)=event(&v,e.encryption_info().is_some()){changes.push(row)}
+ }
+ }
+ }
+ }
+ }
+ let (rows,limited)=if changes.is_empty(){
+ let (saved,limited)=read_room(c,&r,cipher).await?;
+ (visible(&saved),limited)
+ }else{save_room(c,&r,cipher,changes).await?};
+ return Ok(json!([rows,limited]))
  }
  if *offline{owner_check(c).await?;*offline=false;}
  

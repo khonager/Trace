@@ -86,4 +86,5 @@ jobs:
             /tmp/trace-warm.png
             /tmp/trace-offline.png
             /tmp/trace-second.png
+            /tmp/trace-scroll.png
           retention-days: 3
