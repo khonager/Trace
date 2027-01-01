@@ -50,7 +50,44 @@ use matrix_sdk::{authentication::matrix::MatrixSession,Client,Room,config::SyncS
 use serde_json::{Value,json};
 use std::{ffi::{c_char,CStr,CString},sync::{Mutex,OnceLock},time::Duration};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
-struct Session { client:Client,room:Option<Room> }
+struct Session { client:Client,room:Option<Room>,offline:bool,cipher:XChaCha20Poly1305 }
+const DENIED:&[u8]=b"trace.session.denied";
+const LAST:&[u8]=b"trace.last-room.v1";
+fn transient(reason:&str)->bool{matches!(reason,"sync-network"|"sync-timeout"|"sync-server"|"sync-rate")}
+async fn owner_check(c:&Client)->Result<()> {
+ stage("sync-timeout");
+ let owner=tokio::time::timeout(Duration::from_secs(5),c.whoami()).await?
+ .map_err(|e|{let err=matrix_sdk::Error::from(e);stage(sync_failure(&err));err})?;
+ stage("identity");
+ if Some(owner.user_id.as_ref())!=c.user_id()||owner.device_id.as_deref()!=c.device_id(){return Err("mismatch".into())}
+ Ok(())
+}
+async fn deny(c:&Client)->Result<()>{
+ c.state_store().set_custom_value(DENIED,vec![1]).await?;
+ c.state_store().set_custom_value(LAST,vec![]).await?;
+ Ok(())
+}
+fn scope(c:&Client,r:&Room)->String{format!("trace.last.v1|{}|{:?}|{:?}|{}",c.homeserver(),c.user_id(),c.device_id(),r.room_id())}
+fn now()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}
+async fn remember(c:&Client,r:&Room,cipher:&XChaCha20Poly1305,rows:&[Value])->Result<()>{
+ let mut nonce=[0u8;24];std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+ let bytes=serde_json::to_vec(&(scope(c,r),now(),rows))?;
+ let mut data=vec![];
+ if bytes.len()<=262144{
+ data.extend_from_slice(&nonce);
+ data.extend(cipher.encrypt(&XNonce::from(nonce),bytes.as_slice()).map_err(|_|"seal")?);
+ }
+ c.state_store().set_custom_value(LAST,data).await?;
+ Ok(())
+}
+async fn cached(c:&Client,r:&Room,cipher:&XChaCha20Poly1305)->Result<Value>{
+ let data=c.state_store().get_custom_value(LAST).await?.ok_or("empty")?;
+ if !(40..=262184).contains(&data.len()){return Err("size".into())}
+ let bytes=cipher.decrypt(XNonce::from_slice(&data[..24]),&data[24..]).map_err(|_|"seal")?;
+ let (binding,at,rows):(String,u64,Vec<Value>)=serde_json::from_slice(&bytes)?;
+ if binding!=scope(c,r)||now().checked_sub(at).is_none_or(|age|age>86400){return Err("scope".into())}
+ Ok(Value::Array(rows))
+}
 static SESSION:Mutex<Option<Session>>=Mutex::new(None);
 static RT:OnceLock<tokio::runtime::Runtime>=OnceLock::new();
 fn sync_failure(e:&matrix_sdk::Error)->&'static str{
@@ -60,7 +97,16 @@ fn sync_failure(e:&matrix_sdk::Error)->&'static str{
  }
  match e{
  E::Http(h)=>match h.as_ref(){
- H::RefreshToken(_)=>"sync-refresh",
+ H::RefreshToken(err)=>{
+ let mut cause=std::error::Error::source(err);
+ while let Some(source)=cause{
+ if let Some(e)=source.downcast_ref::<matrix_sdk::reqwest::Error>(){
+ if e.is_timeout()||e.is_connect(){return "sync-network"}
+ }
+ cause=source.source();
+ }
+ "sync-refresh"
+ },
  H::Reqwest(err) if err.is_timeout()=>"sync-timeout",
  H::Reqwest(_)=>"sync-network",
  H::Api(_)=>"sync-response",
@@ -102,6 +148,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  if origin!=API{return Err("origin".into())}
  AuthSession::OAuth(Box::new(serde_json::from_value::<OAuthSession>(o.clone())?))
  }else{AuthSession::Matrix(serde_json::from_value::<MatrixSession>(raw)?)};
+ stage("identity");
  if sess.meta().user_id.as_str()!=account{return Err("identity".into())}
  (origin,Some((sess,identity)))
  }else{
@@ -125,7 +172,10 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  .with_room_key_recipient_strategy(matrix_sdk_crypto::CollectStrategy::ErrorOnVerifiedUserProblem).sqlite_store(&dir,Some(db))
  .with_encryption_settings(EncryptionSettings{auto_enable_cross_signing:false,auto_enable_backups:false,..Default::default()}).build().await?;
  if let Some((session,identity))=restore{
+ let expected=session.meta().clone();
  c.restore_session(session).await?;
+ stage("identity");
+ if c.user_id()!=Some(expected.user_id.as_ref())||c.device_id()!=Some(expected.device_id.as_ref()){return Err("identity".into())}
  if c.encryption().ed25519_key().await.as_ref()!=Some(&identity){return Err("identity".into())}
  }else{
  if op=="begin"{
@@ -142,19 +192,47 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  c};
  stage("identity");let identity=c.encryption().ed25519_key().await.ok_or("identity")?;
- let owner=c.whoami().await?;
- if Some(owner.user_id.as_ref())!=c.user_id()||owner.device_id.as_deref()!=c.device_id(){return Err("mismatch".into())}
+ // Install token persistence before any refresh on an existing session.
+ if server==API && op=="resume"{install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
+ let blocked=c.state_store().get_custom_value(DENIED).await?.is_some_and(|v|!v.is_empty());
+ let mut offline=false;
+ if let Err(e)=owner_check(&c).await{
+ let reason=STAGE.with(|s|s.get());
+ if matches!(reason,"sync-refresh"|"identity"|"sync-auth"|"sync-scope"){deny(&c).await?;}
+ if op!="resume"||!transient(reason)||blocked{
+ if blocked && transient(reason){stage("sync-auth");}
+ return Err(e)
+ }
+ offline=true;
+ }else if blocked{c.state_store().set_custom_value(DENIED,vec![]).await?;}
  // Save the validated session before loading rooms. Encryption verification and
  // backup verification applies only to explicit history recovery and media.
  if op=="open"||op=="finish"{
  stage("save");persist(&c,&server,&dir,&cipher,&identity)?;
  }
- if server==API{stage("save");install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
+ if server==API && op!="resume"{stage("save");install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
  let id=c.user_id().ok_or("identity")?.to_string();
- *slot=Some(Session{client:c,room:None});
+ *slot=Some(Session{client:c,room:None,offline,cipher});
  return Ok(json!(id))
  }
- let Session{client:c,room}=slot.as_mut().ok_or("closed")?;
+ let Session{client:c,room,offline,cipher}=slot.as_mut().ok_or("closed")?;
+ if op=="local"{
+ let mut list=vec![];
+ for r in c.joined_rooms(){
+ if r.encryption_state().is_encrypted(){
+ list.push(json!({"id":r.room_id(),"name":r.display_name().await.map(|v|v.to_string()).unwrap_or_else(|_|"Chat".to_owned())}));
+ }}
+ return Ok(json!([list,*offline]))
+ }
+ if op=="cached"{
+ stage("room-access");
+ let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
+ let r=c.get_room(&id).ok_or("membership")?;
+ if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted(){return Err("membership".into())}
+ return Ok(cached(c,&r,cipher).await.unwrap_or_else(|_|json!([])))
+ }
+ if *offline{owner_check(c).await?;*offline=false;}
+ 
  if op=="rooms"{
  stage("sync-init");c.encryption().wait_for_e2ee_initialization_tasks().await;
  // Use one classic sync. The SDK reuses its stored cursor on refresh.
@@ -239,6 +317,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  rows.reverse();
  if let Some(ids)=req["recent"].as_array(){
+ let _=remember(c,r,cipher,&rows).await;
  let allowed:Vec<_>=ids.iter().take(8).filter_map(|v|{
  let id=RoomId::parse(v.as_str()?).ok()?;
  let room=c.get_room(&id)?;
@@ -271,6 +350,9 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let auth=matches!(request["op"].as_str(),Some("begin"|"open"|"finish"|"resume"|"rooms"|"timeline"|"send"|"verify"|"restore"));
  RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
  let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync-init"=>"sync-init","sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout","send-encrypted"=>"send-encrypted","sync-network"=>"sync-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
+ if result.is_err() && matches!(STAGE.with(|s|s.get()),"sync-refresh"|"sync-auth"|"sync-scope"|"identity"){
+ if let Some(session)=slot.take(){deny(&session.client).await?;}
+ }
  Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
@@ -360,7 +442,7 @@ fn sdk_pkce(){
  let next=Client::builder().homeserver_url(&origin.clone()).build().await.unwrap();
  next.restore_session(AuthSession::OAuth(Box::new(restored))).await.unwrap();
  assert!(next.access_token().as_deref()==Some("access2")&&next.session_tokens().unwrap().refresh_token.as_deref()==Some("renew2"));
- let mut slot=Some(Session{client:next,room:None});
+ let mut slot=Some(Session{client:next,room:None,offline:false,cipher});
  let req=json!({"op":"rooms"});
  control.store(4,SeqCst);
  assert_eq!(handle(&mut slot,req.clone()).await.unwrap().as_array().unwrap().len(),0);

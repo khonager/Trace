@@ -59,9 +59,13 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final root = (await getApplicationSupportDirectory()).path;
     sdk = RustSandbox('libtrace_sandbox.so', keys.unlock, root);
     if (await File('$root/trace-rust-v3/auth.v1').exists()) {
-      reportProgress('Restoring your encrypted session…');
+      reportProgress('Opening Trace…');
       await sdk.initialize();
-      await list();
+      final saved=await sdk.local();
+      rooms=saved.first as List;
+      offline=saved.last as bool;
+      page='rooms';
+      schedule(now:!offline);
     } else {
       page = 'login';
     }
@@ -212,13 +216,53 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     await list();
   }
 
+  bool offline=false, reconnecting=false;
+  int failures=0;
+  Duration get delay => Duration(seconds:[2,4,8,16,30][failures.clamp(0,4)]);
+  bool denied(String code)=>const {'sync-auth','sync-scope','identity','sync-refresh'}.contains(code);
+  void block(SignInFailure failure){
+    timer?.cancel();
+    purge();
+    offline=false;
+    page='startup';
+    error=failure.label;
+  }
+
+  Future<void> refreshRooms() async {
+    if(!mounted||!active||page!='rooms'||reconnecting)return;
+    if(busy||polling){schedule();return;}
+    reconnecting=true;
+    final ticket=generation;
+    try{
+      final updated=await sdk.rooms();
+      if(!mounted)return;
+      rooms=updated;
+      recent.removeWhere((id,_)=>!rooms.any((r)=>r["id"]==id));
+      if(ticket==generation)setState((){offline=false;failures=0;error='';});
+    }on SignInFailure catch(e){
+      if(!mounted)return;
+      if(denied(e.stage)){setState(()=>block(e));}
+      else if(ticket==generation){
+        if(temporary(e.stage)){setState((){offline=true;failures++;});}
+        else{setState((){purge();offline=false;error=e.label;});}
+      }
+    }catch(_){
+      if(mounted&&ticket==generation)setState((){purge();offline=false;error='Could not open chats. Please retry.';});
+    }finally{
+      reconnecting=false;
+      if(mounted&&page=='rooms'&&offline)schedule();
+    }
+  }
+
   Future<void> list() async {
     page = 'rooms';
-    reportProgress('Signed in. Loading encrypted chats…');
+    reportProgress('Loading chats…');
     try {
       rooms = await sdk.rooms();
       recent.removeWhere((id,_)=>!rooms.any((r)=>r["id"]==id));
-    } catch (_) {
+    } on SignInFailure catch(e) {
+      if(denied(e.stage)){block(e);return;}
+      if(temporary(e.stage)){offline=true;schedule();return;}
       recent.clear();rooms = [];
       rethrow;
     }
@@ -253,7 +297,20 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       checking=true;
       error='';
     });
-    unawaited(poll());
+    if(cached==null&&offline){
+      unawaited(openLocal(generation));
+    }else{unawaited(poll());}
+  }
+
+  Future<void> openLocal(int ticket)async{
+    try{
+      final local=await sdk.cached();
+      if(!mounted||ticket!=generation)return;
+      setState((){rows=local;page='chat';checking=false;});
+    }catch(_){
+      if(!mounted||ticket!=generation)return;
+    }
+    schedule(now:true);
   }
 
   Future<void> chat() async {
@@ -264,12 +321,15 @@ class _Home extends State<Home> with WidgetsBindingObserver {
 
   void schedule({bool now=false}) {
     timer?.cancel();
+    if(active && mounted && page=='rooms' && (now||offline)){
+      timer=Timer(now?Duration.zero:delay,refreshRooms);
+    }
     if (active && mounted && (page=='chat'||page=='opening')) {
-      timer=Timer(now?Duration.zero:Duration(seconds:error.isEmpty?2:10),poll);
+      timer=Timer(now?Duration.zero:offline?delay:Duration(seconds:error.isEmpty?2:10),poll);
     }
   }
 
-  bool get stale => error=='Offline or delayed. Showing recent messages.';
+
   void purge(){
     recent.clear();
     rows=[];
@@ -295,12 +355,13 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if(ticket!=generation||id!=sdk.selected||!active||busy)return;
       setState((){
         rows=next;page='chat';checking=false;remember();
-        if(stale||error=='Connection interrupted. Retrying…')error='';
+        offline=false;failures=0;
       });
     } catch(e) {
       if(!mounted)return;
       final reason=e is SignInFailure?e.stage:'';
-      if(!temporary(reason)){
+      if(e is SignInFailure && denied(reason)){setState(()=>block(e));}
+      else if(!temporary(reason)){
         setState((){
           purge();
           error=e is SignInFailure?e.label:'Cannot confirm room access. Refresh chats.';
@@ -308,7 +369,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       }else if(ticket==generation&&!busy){
         setState((){
           checking=false;
-          if(error.isEmpty)error=page=='opening'?'Connection interrupted. Retrying…':'Offline or delayed. Showing recent messages.';
+          offline=true;failures++;
         });
       }
     } finally {
@@ -330,10 +391,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     try {
       await sdk.send(body);
     } catch (e) {
+      if(e is SignInFailure && denied(e.stage)){block(e);return;}
       if(e is SignInFailure && const {'sync-auth','sync-scope','room-access','sync-crypto','locked'}.contains(e.stage)){
         purge();error=e.label;return;
       }
-      error = 'Encrypted send unconfirmed. Check the chat and device verification before retrying.';
+      error = 'Send unconfirmed. Check the chat before retrying.';
       return;
     }
     if (!mounted || page!='chat') return;
@@ -370,7 +432,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     generation++;
     FocusManager.instance.primaryFocus?.unfocus();
     setState((){
-      page='rooms';rows=[];secret.clear();draft.clear();error='';
+      page='rooms';rows=[];secret.clear();draft.clear();error='';schedule();
     });
   }
 
@@ -394,7 +456,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           if(!mine) Text(msg.senderName,style:Theme.of(context).textTheme.labelMedium,overflow:TextOverflow.ellipsis),
           if(locked||media) Row(mainAxisSize:MainAxisSize.min,children:[
             Icon(locked?Icons.lock_outline:Icons.attachment,size:18),const SizedBox(width:6),
-            Flexible(child:Text(locked?(msg.body=='Syncing encrypted history…'?msg.body:'Message key unavailable'):'$label • preview unavailable')),
+            Flexible(child:Text(locked?(msg.body=='Syncing encrypted history…'?msg.body:'Message unavailable'):'$label • preview unavailable')),
           ]) else SelectableText(msg.body),
           const SizedBox(height:3),
           Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(msg.timestamp.toLocal())),style:Theme.of(context).textTheme.labelSmall)
@@ -410,7 +472,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       title: Text(inside?title:page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
       leading:inside?BackButton(onPressed:back):null,
       actions:[
-        if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:()=>run(list)),
+        if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:refreshRooms),
         if(page=='chat'&&checking)const Center(child:Text('Updating…')),
         if(page=='chat')IconButton(tooltip:'Optional history recovery',icon:const Icon(Icons.key_outlined),onPressed:busy?null:(){
           generation++;timer?.cancel();setState((){page='verify';error='';});
@@ -427,34 +489,35 @@ class _Home extends State<Home> with WidgetsBindingObserver {
               const LinearProgressIndicator(),
               if (progress.isNotEmpty) Text(progress),
             ],
-            if(page=='opening'&&checking)const Text('Opening encrypted chat…'),
+            if(page=='opening'&&checking)const Text('Opening chat…'),
             
+            if (offline) const Text('Offline · Reconnecting…'),
             if (error.isNotEmpty) Text(error),
             if(page=='rooms')
-              Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':error.isEmpty?'No joined encrypted chats found.':'Refresh chats to retry.')):
+              Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
                 ListView.builder(key:const PageStorageKey('rooms'),itemCount:rooms.length,itemBuilder:(context,i){
                   final r=rooms[i];
                   return traceRoomRow(r['id'],r['name'],()=>enter(r));
                 }))
             else if(page=='chat') ...[
-              Expanded(child:rows.isEmpty?const Center(child:Text('No recent messages')):
+              Expanded(child:rows.isEmpty?Center(child:Text(offline?'Waiting for connection…':'No recent messages')):
                 PageStorage(bucket:bucket,child:MessageList(key:PageStorageKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
                   onLoadOlder:()async{},itemBuilder:(context,i)=>bubble(rows[rows.length-i-1])))),
               Padding(padding:const EdgeInsets.all(10),child:Row(children:[
                 Expanded(child:TextField(controller:draft,minLines:1,maxLines:4,
                   decoration:const InputDecoration(hintText:'Message',filled:true,border:OutlineInputBorder(borderSide:BorderSide.none,borderRadius:BorderRadius.all(Radius.circular(25)))))),
                 const SizedBox(width:8),
-                IconButton.filled(tooltip:'Send',onPressed:busy?null:()=>run(send),icon:const Icon(Icons.arrow_upward))
+                IconButton.filled(tooltip:'Send',onPressed:busy||offline?null:()=>run(send),icon:const Icon(Icons.arrow_upward))
               ])),
             ] else
               Expanded(
                 child: ListView(
                   children: [
                     if (page == 'startup' && !busy)
-                      action('Retry unlock', start),
+                      action('Try again', start),
                     if (page == 'login') ...[
                       const Text(
-                        'Use the Matrix.org browser or a trusted password server. This creates a separate device. New encrypted messages do not require a backup key. Older messages may stay locked.',
+                        'Sign in with your existing account.',
                       ),
                       SwitchListTile(
                         title: const Text('Matrix.org • browser sign-in'),

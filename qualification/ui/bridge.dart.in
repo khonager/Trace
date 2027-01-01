@@ -60,9 +60,9 @@ Object _invoke(String library, Map<String, Object> input) {
               'sync-timeout': 'Encrypted chat sync timed out. Refresh chats.',
               'rooms-timeout': 'Chat list timed out. Refresh chats.',
               'rooms': 'Could not load encrypted chats. Refresh chats.',
-              'identity': 'Could not verify the signed-in account.',
+              'identity': 'This session does not match the saved device. Access is blocked.',
               'sync-init': 'Encryption setup timed out. Refresh chats.',
-              'sync-auth': 'Server rejected this session. Your local data is still here.',
+              'sync-auth': 'This session is no longer active. Your local data is still here.',
               'sync-scope': 'Server denied access to sync (403).',
               'sync-rate': 'Server rate limit reached. Wait before refreshing.',
               'sync-network': 'Sync connection failed. Check your network and refresh.',
@@ -116,6 +116,8 @@ final class RustSandbox implements SandboxBackend {
 
   final String root;
   String me = '', selected = '';
+  Future<List> local() async => await _run({'op':'local'}) as List;
+  Future<List<MatrixMessage>> cached() async => _decode(await _run({'op':'cached'}) as List);
   Future<List> rooms() async => await _run({'op': 'rooms'}) as List;
   Future<void> select(String id) async {
     await _run({'op': 'select', 'room': id});
