@@ -11,11 +11,11 @@ openssl verify -verify_hostname localhost -CAfile "$ca" "$RUNNER_TEMP/host.pem"
 # rustls-platform-verifier already declares this XML resource in its manifest.
 # Keep system trust outside the exact localhost domain in the disposable guest.
 test ! -e "$main/res/xml/network_security_config.xml"
-cat > "$main/res/xml/network_security_config.xml" <<'XML'
-<network-security-config>
- <base-config cleartextTrafficPermitted="false">
-  <trust-anchors><certificates src="system"/></trust-anchors>
- </base-config>
+aar="$RUNNER_TEMP/verifier.aar"
+curl -fsSL --max-time 45 https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/0.2.0/rustls-platform-verifier-0.2.0.aar -o "$aar"
+echo "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b  $aar" | sha256sum -c -
+unzip -p "$aar" res/xml/network_security_config.xml | sed '/<\/network-security-config>/d' > "$main/res/xml/network_security_config.xml"
+cat >> "$main/res/xml/network_security_config.xml" <<'XML'
  <domain-config cleartextTrafficPermitted="false">
   <domain includeSubdomains="false">localhost</domain>
   <trust-anchors><certificates src="@raw/lab_ca"/></trust-anchors>

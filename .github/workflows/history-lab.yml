@@ -59,5 +59,4 @@ jobs:
           arch: x86_64
           disable-linux-hw-accel: false
           script: |
-            python3 qualification/check.py
-            bash qualification/android/tests/emulator.sh
+            bash qualification/android/tests/run.sh
