@@ -117,7 +117,10 @@ final class RustSandbox implements SandboxBackend {
   final String root;
   String me = '', selected = '';
   Future<List> local() async => await _run({'op':'local'}) as List;
-  Future<List<MatrixMessage>> cached() async => _decode(await _run({'op':'cached'}) as List);
+  Future<(List<MatrixMessage>,bool)> cached() async {
+    final data=await _run({'op':'cached'}) as List;
+    return (_decode(data.first as List),data.last as bool);
+  }
   Future<List> rooms() async => await _run({'op': 'rooms'}) as List;
   Future<void> select(String id) async {
     await _run({'op': 'select', 'room': id});
@@ -182,9 +185,9 @@ final class RustSandbox implements SandboxBackend {
   Future<Uint8List> media(String id) async => Uint8List.fromList(
     (await _run({'op': 'media', 'id': id}) as List).cast<int>(),
   );
-  Future<(List<MatrixMessage>,List)> recent(List<String> ids) async {
+  Future<(List<MatrixMessage>,List,bool)> recent(List<String> ids) async {
     final result=await _run({'op':'timeline','recent':ids}) as List;
-    return (_decode(result.first as List),result.last as List);
+    return (_decode(result.first as List),result[1] as List,result.last as bool);
   }
   @override
   Future<List<MatrixMessage>> timeline() async => _decode(await _run({'op':'timeline'}) as List);
