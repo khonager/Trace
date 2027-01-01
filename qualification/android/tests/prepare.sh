@@ -15,14 +15,14 @@ python3 - <<'PY'
 from pathlib import Path
 p=Path("qualification/android/src/lib.rs")
 s=p.read_text()
-old='let c=Client::builder().handle_refresh_tokens()'
+old='let c=Client::builder().handle_refresh_tokens().homeserver_url(&server)'
 assert s.count(old)==1
 p.write_text(s.replace(old,'''let builder=Client::builder();
  let builder=if server=="https://localhost:18443" {
    let ca=matrix_sdk::reqwest::Certificate::from_pem(include_bytes!("lab-ca.pem"))?;
    builder.add_root_certificates(vec![ca]).disable_built_in_root_certificates()
  }else{builder};
- let c=builder.handle_refresh_tokens()'''))
+ let c=builder.handle_refresh_tokens().homeserver_url(&server)'''))
 PY
 python3 -m venv "$RUNNER_TEMP/lab"
 "$RUNNER_TEMP/lab/bin/pip" install -q matrix-synapse==1.167.1 imageio-ffmpeg
