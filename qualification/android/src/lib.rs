@@ -72,7 +72,7 @@ fn sync_failure(e:&matrix_sdk::Error)->&'static str{
  _=>"sync-process"}
 }
 async fn sync(c:&Client)->Result<()>{
- for _ in 0..2{ c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await?; }
+ for _ in 0..2{ c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await.map_err(|e|{stage(sync_failure(&e));e})?; }
  Ok(())
 }
 thread_local! {static STAGE:std::cell::Cell<&'static str>=const{std::cell::Cell::new("native")};}
@@ -189,7 +189,15 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  if !r.latest_encryption_state().await?.is_encrypted(){return Err("encryption".into())}
  *room=Some(r);return Ok(json!(true))
  }
- let r=room.as_ref().ok_or("room")?;
+ // Resolve against this client's in-memory room registry on every request.
+ // Never let another navigation change the target of an in-flight command.
+ stage("room-access");
+ let current;
+ let r=if req["direct"]==true {
+ let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
+ current=c.get_room(&id).ok_or("membership")?;
+ &current
+ }else{room.as_ref().ok_or("room")?};
  if r.room_id().as_str()!=req["room"].as_str().ok_or("room")? || r.state()!=matrix_sdk::RoomState::Joined{return Err("membership".into())}
  let recovery=matches!(op,"verify"|"restore");
  if recovery {
@@ -221,7 +229,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  },
  "timeline"=>{
  let mut rows=vec![];
- for e in r.messages(matrix_sdk::room::MessagesOptions::backward()).await?.chunk{
+ for e in r.messages(matrix_sdk::room::MessagesOptions::backward()).await.map_err(|e|{stage(sync_failure(&e));e})?.chunk{
  let v:Value=serde_json::from_str(e.raw().json().get())?;
  if v["type"]=="m.room.encrypted"{rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"type":"locked","body":"Encrypted message unavailable"}));continue}
  if e.encryption_info().is_none(){continue}
@@ -229,7 +237,16 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let content=&v["content"];
  rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"body":content["body"],"type":content["msgtype"],"mime":content["info"]["mimetype"]}));
  }
- rows.reverse();Ok(json!(rows))
+ rows.reverse();
+ if let Some(ids)=req["recent"].as_array(){
+ let allowed:Vec<_>=ids.iter().take(8).filter_map(|v|{
+ let id=RoomId::parse(v.as_str()?).ok()?;
+ let room=c.get_room(&id)?;
+ (room.state()==matrix_sdk::RoomState::Joined && room.encryption_state().is_encrypted()).then_some(id)
+ }).collect();
+ return Ok(json!([rows,allowed]))
+ }
+ Ok(json!(rows))
  },
  "media"=>{
  let id=EventId::parse(req["id"].as_str().ok_or("id")?)?;

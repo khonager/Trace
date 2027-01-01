@@ -17,7 +17,8 @@ abstract interface class SandboxBackend {
 }
 
 final class SignInFailure implements Exception {
-  SignInFailure(this.label);
+  SignInFailure(this.label,[this.stage=""]);
+  final String stage;
   final String label;
 }
 
@@ -81,7 +82,7 @@ Object _invoke(String library, Map<String, Object> input) {
               'save': 'Could not save the encrypted session.',
               'timeout': 'Server timed out. Retry sign-in.',
             }[data['failure']] ??
-            'Native session unavailable.');
+            'Native session unavailable.',data['failure'] as String? ?? '');
       }
       return data ?? (throw SignInFailure('Native client failed.'));
     } finally {
@@ -137,6 +138,7 @@ final class RustSandbox implements SandboxBackend {
   final String library;
   Future<Object> _run(Map<String, Object> request) {
     request['root'] = root;
+    request['direct']=true;
     request.putIfAbsent('room', () => selected);
     final path = library;
     return Isolate.run(() => _invoke(path, request));
@@ -178,9 +180,13 @@ final class RustSandbox implements SandboxBackend {
   Future<Uint8List> media(String id) async => Uint8List.fromList(
     (await _run({'op': 'media', 'id': id}) as List).cast<int>(),
   );
+  Future<(List<MatrixMessage>,List)> recent(List<String> ids) async {
+    final result=await _run({'op':'timeline','recent':ids}) as List;
+    return (_decode(result.first as List),result.last as List);
+  }
   @override
-  Future<List<MatrixMessage>> timeline() async {
-    final rows = await _run({'op': 'timeline'}) as List;
+  Future<List<MatrixMessage>> timeline() async => _decode(await _run({'op':'timeline'}) as List);
+  List<MatrixMessage> _decode(List rows){
     return List.unmodifiable([
       for (final row in rows)
         MatrixMessage(
