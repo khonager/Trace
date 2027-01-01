@@ -1,4 +1,4 @@
-import 'package:app_links/app_links.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:io';
 import 'dart:async';
@@ -35,7 +35,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       password = TextEditingController(),
       secret = TextEditingController(),
       draft = TextEditingController();
-  final appLinks = AppLinks();
+  static const authReturn = MethodChannel('chat.trace/rust-auth-return');
   final keys = RustDeviceKeys(
     (k) => traceSecureStorage.read(key: k),
     (k, v) => traceSecureStorage.write(key: k, value: v),
@@ -107,19 +107,33 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     }
     loginError = 'Could not start native sign-in.';
     reportProgress('Connecting to Matrix.org…');
+    // Discard any orphaned return from a terminated prior sign-in.
+    await authReturn.invokeMethod<String>('take');
     final url = await sdk.begin();
     loginError = 'Could not open Android browser.';
     final response = Completer<Uri>();
     pending = response;
-    final sub = appLinks.uriLinkStream.listen((uri) {
-      if (uri.scheme == 'com.github.khonager.trace' &&
-          !uri.hasAuthority &&
-          uri.path == '/login' &&
-          !uri.hasFragment &&
-          !response.isCompleted) {
-        response.complete(uri);
+    // The Activity retains the URI until Dart explicitly takes it. A stream-only
+    // listener can miss a return when the browser changes Android tasks.
+    bool receiving = false;
+    Future<void> readReturn() async {
+      if (receiving || response.isCompleted || !mounted || !active) return;
+      receiving = true;
+      try {
+        final raw = await authReturn.invokeMethod<String>('take')
+            .timeout(const Duration(seconds: 5));
+        if (raw != null && !response.isCompleted) {
+          response.complete(Uri.parse(raw));
+        }
+      } catch (_) {
+        if (!response.isCompleted && mounted && active) {
+          response.completeError(SignInFailure('Android browser return unavailable. Retry sign-in.'));
+        }
+      } finally {
+        receiving = false;
       }
-    });
+    }
+    Timer? receiver;
     try {
       if (mounted) setState(() {});
       if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
@@ -127,6 +141,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       }
       loginError = 'Browser return failed. Retry sign-in.';
       reportProgress('Waiting for you to finish in the browser…');
+      receiver = Timer.periodic(const Duration(milliseconds: 350),
+          (_) => unawaited(readReturn()));
+      unawaited(readReturn());
       final redirect = await response.future.timeout(
         const Duration(minutes: 5),
       );
@@ -140,7 +157,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       await list();
     } finally {
       pending = null;
-      await sub.cancel();
+      receiver?.cancel();
       await sdk.cancel();
     }
   }
