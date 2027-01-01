@@ -18,3 +18,94 @@ jobs:
       - run: dart format --output=none --set-exit-if-changed .
       - run: flutter analyze
       - run: flutter test
+
+  android-login:
+    if: github.ref == 'refs/heads/qa/chats-dev113'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.41.9
+      - name: Prepare
+        run: |
+          sed -i '/^dependencies:$/a\  ffi: ^2.1.4' pubspec.yaml
+          flutter pub get
+          sudo chown "$USER" /dev/kvm
+      - name: Build native client
+        working-directory: qualification/android
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          rustup target add x86_64-linux-android
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            curl -fsSL https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+            echo "a7b54a5de87fecd125a17d54f73c446199e72a64  $RUNNER_TEMP/ndk.zip" | sha1sum -c -
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+            export ANDROID_NDK_HOME="$RUNNER_TEMP/android-ndk-r28c"
+          fi
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib callback_checks
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib sdk_pkce
+          # QA-only independent SDK client and loopback homeserver, no user identity.
+          sed -i '/^#\[test\]$/d; s@fn sdk_pkce(){@fn sdk_pkce(root: \&str){@; s@std::env::temp_dir()@std::path::PathBuf::from(root)@; /let request:Value=serde_json::from_slice(\&bytes)?;/a\ if request["op"]=="probe"{sdk_pkce(request["root"].as_str().unwrap());return Ok(json!(true))}' src/lib.rs
+          grep -q 'if request\["op"\]=="probe"' src/lib.rs
+          sed -i '/sdk = RustSandbox/a\    await sdk.probe();' ../ui/main.dart.in
+          sed -i '/final String root;/a\  Future<void> probe() async { if (await _run({"op":"probe"}) != true) throw StateError("probe"); }' ../ui/bridge.dart.in
+          bash build.sh x86_64-linux-android
+          sed -i "s/('arm64-v8a','AArch64'),//" verify.py
+          python3 verify.py
+          cd ..
+          TRACE_UI="$GITHUB_WORKSPACE" bash stage.sh
+
+          cd ..
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('lib/rust_beta/main.dart')
+          s=p.read_text().replace("if (page == 'login') ...[","""if (page == 'login') ...[
+                                TextButton(onPressed:()=>run(()async{
+                                  sdk=RustSandbox('fixture',keys.unlock,'fixture');
+                                  sdk.me='@self:example.invalid';
+                                  await list();
+                                }),child:const Text('Open fixture')),""")
+          p.write_text(s)
+          p=Path('lib/rust_beta/bridge.dart')
+          s=p.read_text().replace("    request['root'] = root;","""    if(library=='fixture'){
+                final op=request['op'];
+                if(op=='rooms')return Future.value([for(final n in ['Morgan','Weekend plans','Sam','Book club','Alex','Riverside','Jamie']){'id':n,'name':n}]);
+                if(op=='select')return Future.value(true);
+                if(op!='timeline')throw UnsupportedError('read-only');
+                if(selected=='Weekend plans')throw SignInFailure('Encrypted history is locked.');
+                return Future.delayed(const Duration(milliseconds:200),()=>[
+                  for(final (i,kind,text) in [(1,'m.text','See you at the station?'),(2,'m.text','Yes, by the clock.'),(3,'locked',''),(4,'m.image',''),(5,'m.audio',''),(6,'m.text','See you soon!')])
+                    {'id':'m$i','sender':i.isEven?me:'Morgan','time':1767261600000+i*60000,'body':text,'type':kind}
+                ]);
+              }
+              request['root'] = root;""")
+          p.write_text(s)
+          PY
+          flutter build apk --release --target-platform android-x64 --no-pub -t lib/rust_beta/main.dart
+      - name: Public browser handoff only
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-linux-hw-accel: false
+          script: python3 qualification/check.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-chat-screens
+          path: qa-*.png
+          if-no-files-found: error

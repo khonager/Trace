@@ -41,4 +41,19 @@ sed '/^android {/,$d;s/debugImplementation/implementation/' android/debug.gradle
 echo 'android { buildTypes.getByName("release") { proguardFiles("trace-rust.pro") } }' >>"$app/build.gradle.kts"
 printf '%s\n' '-keep class chat.trace.client.TraceRustProbe** { *; }' '-keep class org.rustls.** { *; }' >"$app/trace-rust.pro"
 cd "$repo"
+
+
+# Reuse presentation widgets only. The Rust entrypoint owns its session.
+cat >> "$repo/lib/features/chat/presentation/chats_page.dart" <<'DART'
+
+Widget traceRoomRow(String id,String name,VoidCallback open) {
+ final label=name.trim().isEmpty?'Encrypted chat':name.trim();
+ return SizedBox(height:_conversationRowHeight,child:_ConversationRow(
+   conversation:_Conversation(id:id,name:label,initials:label.characters.first.toUpperCase(),
+     preview:'Encrypted chat',time:'',unreadCount:0,messages:[]),
+   selected:false,avatarVisible:true,onTap:open,
+   onLoadMediaThumbnail: (_) async => throw StateError('No thumbnail')));
+}
+DART
+
 dart analyze lib/rust_beta
