@@ -84,6 +84,21 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
             ingress=start(port,tls,password)
             try:
                 exercise(password,(root/'approval').read_text())
+                # Revoke only alpha in this temporary loopback Synapse after the Android restart.
+                from http.client import HTTPConnection
+                from phone import revoked
+                local=HTTPConnection('127.0.0.1',port,timeout=10)
+                local.request('POST','/_matrix/client/v3/login',json.dumps({'type':'m.login.password','identifier':{'type':'m.id.user','user':'alpha'},'password':password}),{'Content-Type':'application/json'})
+                reply=local.getresponse()
+                assert reply.status==200
+                synthetic=json.load(reply)
+                assert synthetic['user_id']=='@alpha:localhost'
+                local.request('POST','/_matrix/client/v3/logout/all','{}',{'Content-Type':'application/json','Authorization':'Bearer '+synthetic['access_token']})
+                assert local.getresponse().status==200
+                local.close()
+                del synthetic
+                print('LAB temporary Synapse revoked synthetic account sessions',flush=True)
+                revoked()
             finally:
                 ingress.shutdown()
                 ingress.server_close()

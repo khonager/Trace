@@ -27,6 +27,8 @@ def find(label=None, index=None, timeout=55):
         except (ValueError, ET.ParseError, sp.SubprocessError):
             continue
         nodes = [n for n in tree.iter('node') if n.get('package') == app]
+        if label in ('Verify device','Retry unlock','Recovery incomplete. Check your recovery key and connection.'):
+            assert not any(v in ('outbound','inbound') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
         fields = [n for n in nodes if n.get('class') == 'android.widget.EditText']
         if index is not None:
             if len(fields) > index:
@@ -95,4 +97,11 @@ def exercise(password, approval):
     tap(find('HistoryLab'))
     find('outbound')
     find('inbound')
+    shell("am","force-stop",app)
     print('LAB Android recovered session and timeline after process restart',flush=True)
+
+
+def revoked():
+    start()
+    find('Retry unlock')
+    print('LAB Android revoked session blocked at startup',flush=True)

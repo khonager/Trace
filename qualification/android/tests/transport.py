@@ -62,6 +62,7 @@ def start(port, tls, password):
     server=Server(('127.0.0.1',18443),Ingress)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     ca=ssl.create_default_context(cafile=str(tls/'lab_ca.pem'))
+    ca.verify_flags |= ssl.VERIFY_X509_STRICT
     with urllib.request.urlopen('https://localhost:18443/_matrix/client/versions',context=ca,timeout=8) as r:
         assert r.status==200 and json.load(r)['versions']
     print('LAB local TLS and Synapse ready, awaiting Android',flush=True)
