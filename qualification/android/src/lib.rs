@@ -121,7 +121,8 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  client
  }else{
  PENDING.lock().unwrap().take();
- stage("client");let c=Client::builder().handle_refresh_tokens().homeserver_url(&server).sqlite_store(&dir,Some(db))
+ stage("client");let c=Client::builder().handle_refresh_tokens().homeserver_url(&server)
+ .with_room_key_recipient_strategy(matrix_sdk_crypto::CollectStrategy::ErrorOnVerifiedUserProblem).sqlite_store(&dir,Some(db))
  .with_encryption_settings(EncryptionSettings{auto_enable_cross_signing:false,auto_enable_backups:false,..Default::default()}).build().await?;
  if let Some((session,identity))=restore{
  c.restore_session(session).await?;
@@ -144,7 +145,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let owner=c.whoami().await?;
  if Some(owner.user_id.as_ref())!=c.user_id()||owner.device_id.as_deref()!=c.device_id(){return Err("mismatch".into())}
  // Save the validated session before loading rooms. Encryption verification and
- // backup gates on timeline, send, and restore remain unchanged.
+ // backup verification applies only to explicit history recovery and media.
  if op=="open"||op=="finish"{
  stage("save");persist(&c,&server,&dir,&cipher,&identity)?;
  }
@@ -190,20 +191,31 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  let r=room.as_ref().ok_or("room")?;
  if r.room_id().as_str()!=req["room"].as_str().ok_or("room")? || r.state()!=matrix_sdk::RoomState::Joined{return Err("membership".into())}
- if op=="verify"{c.encryption().recovery().recover(req["secret"].as_str().ok_or("secret")?).await?;}
- if op=="restore"{
+ let recovery=matches!(op,"verify"|"restore");
+ if recovery {
+ stage("backup-check");
+ if !c.encryption().backups().fetch_exists_on_server().await?{stage("backup-missing");return Err("missing".into())}
+ stage("verify");
  c.encryption().recovery().recover(req["secret"].as_str().ok_or("secret")?).await?;
- c.encryption().backups().download_room_keys_for_room(r.room_id()).await?;
  }
- if op=="timeline"{tokio::time::timeout(Duration::from_secs(5),sync(c)).await??;}else{sync(c).await?;}
+ stage("sync-network");
+ if op=="timeline"{tokio::time::timeout(Duration::from_secs(15),sync(c)).await??;}else{sync(c).await?;}
+ stage("room-access");
+ if r.state()!=matrix_sdk::RoomState::Joined || !r.latest_encryption_state().await?.is_encrypted(){return Err("membership".into())}
+ // Recovery authorizes historical key import. Fresh Olm/Megolm exchange
+ // uses the SDK's recipient policy independently of backup availability.
+ if recovery || op=="media" {
  stage("locked");
- if r.state()!=matrix_sdk::RoomState::Joined || !matches!(c.encryption().verification_state().get(),VerificationState::Verified)||!c.encryption().backups().are_enabled().await || !r.latest_encryption_state().await?.is_encrypted(){return Err("locked".into())}
+ if !matches!(c.encryption().verification_state().get(),VerificationState::Verified)||!c.encryption().backups().are_enabled().await{return Err("locked".into())}
+ if op=="restore"{c.encryption().backups().download_room_keys_for_room(r.room_id()).await?;}
+ }
  stage("native");
  match op{
  "restore"|"verify"=>Ok(json!(true)),
  "send"=>{
  let body=req["body"].as_str().ok_or("text")?;
  if body.is_empty()||body.len()>512{return Err("length".into())}
+ stage("send-encrypted");
  let sent=r.send(RoomMessageEventContent::text_plain(body)).await?;
  Ok(json!(sent.response.event_id))
  },
@@ -212,6 +224,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  for e in r.messages(matrix_sdk::room::MessagesOptions::backward()).await?.chunk{
  let v:Value=serde_json::from_str(e.raw().json().get())?;
  if v["type"]=="m.room.encrypted"{rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"type":"locked","body":"Encrypted message unavailable"}));continue}
+ if e.encryption_info().is_none(){continue}
  if v["type"]!="m.room.message" || !v["content"]["body"].is_string(){continue}
  let content=&v["content"];
  rows.push(json!({"id":v["event_id"],"sender":v["sender"],"time":v["origin_server_ts"],"body":content["body"],"type":content["msgtype"],"mime":content["info"]["mimetype"]}));
@@ -238,9 +251,9 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let output=std::thread::Builder::new().stack_size(16*1024*1024).spawn(move||std::panic::catch_unwind(||->Result<Value>{
  let request:Value=serde_json::from_slice(&bytes)?;
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
- let auth=matches!(request["op"].as_str(),Some("begin"|"open"|"finish"|"resume"|"rooms"));
+ let auth=matches!(request["op"].as_str(),Some("begin"|"open"|"finish"|"resume"|"rooms"|"timeline"|"send"|"verify"|"restore"));
  RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
- let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync-init"=>"sync-init","sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
+ let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync-init"=>"sync-init","sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout","send-encrypted"=>"send-encrypted","sync-network"=>"sync-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
  Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
@@ -341,7 +354,7 @@ fn sdk_pkce(){
  assert_eq!(handle(&mut slot,req.clone()).await.unwrap().as_array().unwrap().len(),120);
  assert!(handle(&mut slot,json!({"op":"select","room":"!room0:localhost"})).await.is_ok());
  control.store(0,SeqCst);
- assert!(handle(&mut slot,json!({"op":"timeline","room":"!room0:localhost"})).await.is_err());
+ assert!(handle(&mut slot,json!({"op":"media","room":"!room0:localhost"})).await.is_err());
  assert_eq!(STAGE.with(|s|s.get()),"locked");
  control.store(3,SeqCst);
  assert!(handle(&mut slot,req).await.is_err());
