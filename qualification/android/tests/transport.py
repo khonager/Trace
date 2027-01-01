@@ -1,0 +1,69 @@
+"""TLS ingress for loopback-only synthetic Synapse. Never log requests or responses."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPConnection
+import json, ssl, threading, urllib.request
+
+
+def start(port, tls, password):
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tls/'host.pem', tls/'host.key')
+    class Server(ThreadingHTTPServer):
+        def get_request(self):
+            sock, address=super().get_request()
+            sock.settimeout(8)
+            try:
+                peer=ctx.wrap_socket(sock,server_side=True)
+                peer.settimeout(60)
+                print('LAB TLS handshake completed',flush=True)
+                return peer,address
+            except OSError as error:
+                reason=getattr(error,'reason','')
+                category='certificate' if 'CERT' in reason or 'UNKNOWN_CA' in reason else 'transport'
+                print('LAB TLS handshake stopped:',category,flush=True)
+                sock.close()
+                raise
+        def handle_error(self,*args):
+            print('LAB TLS handler interrupted',flush=True)
+    class Ingress(BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def forward(self):
+            if not self.path.startswith('/_matrix/') or self.headers.get('Transfer-Encoding'):
+                self.send_error(400)
+                return
+            size=int(self.headers.get('Content-Length','0'))
+            if not 0<=size<=4*1024*1024:
+                self.send_error(413)
+                return
+            data=self.rfile.read(size)
+            path=self.path.partition('?')[0]
+            stage='login' if path.endswith('/login') else 'versions' if path.endswith('/versions') else 'sync' if path.endswith('/sync') else 'matrix'
+            if stage=='login' and self.command=='POST':
+                obj=json.loads(data)
+                print('LAB login input user_matches=%s password_matches=%s'%(obj.get('identifier',{}).get('user')=='alpha',obj.get('password')==password),flush=True)
+            conn=HTTPConnection('127.0.0.1',port,timeout=45)
+            try:
+                conn.request(self.command,self.path,body=data,headers=dict(self.headers))
+                response=conn.getresponse()
+                body=response.read(4*1024*1024+1)
+                assert len(body)<=4*1024*1024
+                if stage!='matrix' or response.status>=400:
+                    print('LAB HTTP',stage,response.status,flush=True)
+                self.send_response(response.status)
+                for name,value in response.getheaders():
+                    if name.lower() not in ('transfer-encoding','connection','content-length'):
+                        self.send_header(name,value)
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            finally:
+                conn.close()
+        do_GET=do_POST=do_PUT=do_DELETE=forward
+
+    server=Server(('127.0.0.1',18443),Ingress)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    ca=ssl.create_default_context(cafile=str(tls/'lab_ca.pem'))
+    ca.verify_flags |= ssl.VERIFY_X509_STRICT
+    with urllib.request.urlopen('https://localhost:18443/_matrix/client/versions',context=ca,timeout=8) as r:
+        assert r.status==200 and json.load(r)['versions']
+    print('LAB local TLS and Synapse ready, awaiting Android',flush=True)
+    return server

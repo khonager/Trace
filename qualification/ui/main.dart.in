@@ -362,7 +362,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
           if(!mine) Text(msg.senderName,style:Theme.of(context).textTheme.labelMedium,overflow:TextOverflow.ellipsis),
           if(locked||media) Row(mainAxisSize:MainAxisSize.min,children:[
             Icon(locked?Icons.lock_outline:Icons.attachment,size:18),const SizedBox(width:6),
-            Flexible(child:Text(locked?'Message key unavailable':'$label • preview unavailable')),
+            Flexible(child:Text(locked?(msg.body=='Syncing encrypted history…'?msg.body:'Message key unavailable'):'$label • preview unavailable')),
           ]) else SelectableText(msg.body),
           const SizedBox(height:3),
           Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(msg.timestamp.toLocal())),style:Theme.of(context).textTheme.labelSmall)
@@ -458,7 +458,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       action('Verify device', () async {
                         final value = secret.text;
                         secret.clear();
-                        await sdk.verify(value);
+                        reportProgress('Verifying this device and checking encrypted backup…');
+                        await sdk.verify(value.trim());
+                        reportProgress('Syncing your chat history…');
                         await chat();
                       }),
                     ],
