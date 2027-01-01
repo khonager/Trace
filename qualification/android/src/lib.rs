@@ -21,11 +21,24 @@ const API:&str="https://matrix-client.matrix.org";
 const CALLBACK:&str="com.github.khonager.trace:/login";
 static PENDING:Mutex<Option<(Client,String,std::time::Instant,std::path::PathBuf)>>=Mutex::new(None);
 fn callback(raw:&str,state:&str)->Result<Url>{
- if raw.split('?').next()!=Some(CALLBACK) || raw.len()>8192{return Err("callback".into())}
- let u=Url::parse(raw)?;
+ stage("return-route");
+ if raw.split('?').next()!=Some(CALLBACK)||raw.len()>8192||raw.chars().any(char::is_control){return Err("callback".into())}
+ let mut u=Url::parse(raw)?;
+ // MAS appends an empty fragment to prevent browser fragment inheritance.
+ // Never consume data from a fragment or accept non-empty fragments.
+ if u.fragment().is_some_and(|v|!v.is_empty()){return Err("fragment".into())}
+ u.set_fragment(None);
  let values=|key:&str|u.query_pairs().filter(|(k,_)|k==key).map(|(_,v)|v.into_owned()).collect::<Vec<_>>();
- let code=values("code");let iss=values("iss");
- if u.fragment().is_some()||state.is_empty()||values("state")!=[state]||code.len()!=1||code[0].is_empty()||!values("error").is_empty()||(!iss.is_empty()&&iss!=["https://account.matrix.org/"]){return Err("callback".into())}
+ stage("return-state");
+ if state.is_empty()||values("state")!=[state]{return Err("state".into())}
+ stage("return-issuer");
+ let iss=values("iss");
+ if !iss.is_empty()&&iss!=["https://account.matrix.org/"]{return Err("issuer".into())}
+ stage("return-provider");
+ if !values("error").is_empty(){return Err("provider".into())}
+ stage("return-code");
+ let code=values("code");
+ if code.len()!=1||code[0].trim().is_empty(){return Err("code".into())}
  Ok(u)
 }
 fn saved(c:&Client)->Result<Value>{
@@ -82,8 +95,9 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  if url.scheme()!="https" && !(cfg!(all(debug_assertions,target_os="linux")) && url.scheme()=="http" && url.host_str()==Some("127.0.0.1")){return Err("https".into())}
  if url.path()!="/"||url.query().is_some()||url.fragment().is_some()||!url.username().is_empty()||url.password().is_some(){return Err("origin".into())}
  let c=if op=="finish"{
- stage("callback");let (client,state,start,path)=PENDING.lock().unwrap().take().ok_or("expired")?;
- if server!=API||path!=dir||start.elapsed().as_secs()>300{return Err("expired".into())}
+ stage("return-session");let (client,state,start,path)=PENDING.lock().unwrap().take().ok_or("expired")?;
+ if server!=API||path!=dir{return Err("binding".into())}
+ stage("return-expired");if start.elapsed().as_secs()>300{return Err("expired".into())}
  let u=callback(req["callback"].as_str().ok_or("callback")?,&state)?;
  stage("exchange");client.oauth().finish_login(u.into()).await?;
  client
@@ -208,6 +222,12 @@ mod verifier {
 }
 
 #[test]fn callback_checks(){
+ let normalized=callback("com.github.khonager.trace:/login?code=c&state=s%2Bt&iss=https%3A%2F%2Faccount.matrix.org%2F#","s+t").unwrap();
+ assert!(normalized.fragment().is_none());
+ for (query,reason) in [("state=s#","return-code"),("state=s&error=invalid_request#","return-provider"),("state=x&code=c#","return-state"),("state=s&code=c#x","return-route"),("state=s&code=c&iss=bad#","return-issuer")]{
+ assert!(callback(&format!("{CALLBACK}?{query}"),"s").is_err());
+ assert_eq!(STAGE.with(|s|s.get()),reason);
+ }
  assert!(callback("com.github.khonager.trace:/login?code=c&state=s","s").is_ok());
  for v in ["https://login?code=c&state=s","trace://login?code=c&state=s","com.github.khonager.trace://login?code=c&state=s","com.github.khonager.trace:/other?code=c&state=s","com.github.khonager.trace:/login?code=c&state=x","com.github.khonager.trace:/login?code=c&state=s&state=s","com.github.khonager.trace:/login?code=c&state=s&iss=bad","com.github.khonager.trace:/login?code=c&state=s#error","com.github.khonager.trace:/login?code=c&code=y&state=s"]{assert!(callback(v,"s").is_err())}
 }
@@ -234,6 +254,7 @@ fn sdk_pkce(){
  assert!(a.url.query_pairs().any(|(k,v)|k=="code_challenge"&&v.len()==43));
  assert!(oauth.finish_login(Url::parse("com.github.khonager.trace:/login?state=wrong&code=fake").unwrap().into()).await.is_err());
  let redirect=Url::parse_with_params(CALLBACK,[("code","mock"),("state",a.state.secret().as_str())]).unwrap();
+ let redirect=callback(&format!("{redirect}#"),a.state.secret()).unwrap();
  oauth.finish_login(redirect.clone().into()).await.unwrap();
  assert!(oauth.finish_login(redirect.into()).await.is_err());
  let dir=std::env::temp_dir().join(format!("trace-exchange-{}",std::process::id()));
