@@ -53,6 +53,24 @@ type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
 struct Session { client:Client,room:Option<Room> }
 static SESSION:Mutex<Option<Session>>=Mutex::new(None);
 static RT:OnceLock<tokio::runtime::Runtime>=OnceLock::new();
+fn sync_failure(e:&matrix_sdk::Error)->&'static str{
+ use matrix_sdk::{Error as E,HttpError as H};
+ if let Some(api)=e.as_client_api_error(){
+ return match api.status_code.as_u16(){401=>"sync-auth",403=>"sync-scope",429=>"sync-rate",500..=599=>"sync-server",_=>"sync-http"}
+ }
+ match e{
+ E::Http(h)=>match h.as_ref(){
+ H::RefreshToken(_)=>"sync-refresh",
+ H::Reqwest(err) if err.is_timeout()=>"sync-timeout",
+ H::Reqwest(_)=>"sync-network",
+ H::Api(_)=>"sync-response",
+ _=>"sync-http"},
+ E::AuthenticationRequired=>"sync-auth",
+ E::StateStore(_)|E::Io(_)|E::EventCacheStore(_)=>"sync-store",
+ E::CryptoStoreError(_)|E::NoOlmMachine|E::BadCryptoStoreState|E::OlmError(_)|E::MegolmError(_)=>"sync-crypto",
+ E::SerdeJson(_)=>"sync-response",
+ _=>"sync-process"}
+}
 async fn sync(c:&Client)->Result<()>{
  for _ in 0..2{ c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await?; }
  Ok(())
@@ -137,12 +155,30 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  let Session{client:c,room}=slot.as_mut().ok_or("closed")?;
  if op=="rooms"{
- stage("sync");c.encryption().wait_for_e2ee_initialization_tasks().await;
- sync(c).await?;stage("rooms");
+ stage("sync-init");c.encryption().wait_for_e2ee_initialization_tasks().await;
+ // Use one classic sync. The SDK reuses its stored cursor on refresh.
+ stage("sync-process");
+ let filter=matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter::FilterDefinition(serde_json::from_value(json!({"room":{"timeline":{"limit":10}}}))?);
+ stage("sync");
+ for attempt in 0..2{
+ let settings=SyncSettings::default().filter(filter.clone()).timeout(Duration::ZERO);
+ match c.sync_once(settings).await{
+ Ok(_)=>break,
+ Err(e)=>{
+ let reason=sync_failure(&e);
+ if attempt==0 && matches!(reason,"sync-network"|"sync-server"|"sync-timeout"){
+ tokio::time::sleep(Duration::from_millis(700)).await;
+ continue
+ }
+ stage(reason);return Err(e.into())
+ }
+ }
+ }
+ stage("rooms");
  let mut list=vec![];
  for r in c.joined_rooms(){
- if r.latest_encryption_state().await?.is_encrypted(){
- list.push(json!({"id":r.room_id(),"name":r.display_name().await?.to_string()}));
+ if r.encryption_state().is_encrypted(){
+ list.push(json!({"id":r.room_id(),"name":r.display_name().await.map(|name|name.to_string()).unwrap_or_else(|_|"Encrypted chat".to_owned())}));
  }}
  return Ok(json!(list))
  }
@@ -160,7 +196,9 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  c.encryption().backups().download_room_keys_for_room(r.room_id()).await?;
  }
  if op=="timeline"{tokio::time::timeout(Duration::from_secs(5),sync(c)).await??;}else{sync(c).await?;}
+ stage("locked");
  if r.state()!=matrix_sdk::RoomState::Joined || !matches!(c.encryption().verification_state().get(),VerificationState::Verified)||!c.encryption().backups().are_enabled().await || !r.latest_encryption_state().await?.is_encrypted(){return Err("locked".into())}
+ stage("native");
  match op{
  "restore"|"verify"=>Ok(json!(true)),
  "send"=>{
@@ -202,7 +240,7 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
  let auth=matches!(request["op"].as_str(),Some("begin"|"open"|"finish"|"resume"|"rooms"));
  RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
- let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
+ let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync-init"=>"sync-init","sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
  Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get())})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
@@ -235,16 +273,39 @@ mod verifier {
 fn sdk_pkce(){
  let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
  let origin=format!("http://{}",listener.local_addr().unwrap());
+ let mode=std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+ let control=mode.clone();
+ use std::sync::atomic::Ordering::SeqCst;
  let base=origin.clone();
  std::thread::spawn(move||for stream in listener.incoming(){
  let mut s=stream.unwrap();let mut b=[0;8192];let n=s.read(&mut b).unwrap_or_default();
  let request=String::from_utf8_lossy(&b[..n]);
- let data=if request.starts_with("POST /token "){
+ let mut status=200;
+ let data=if request.starts_with("GET /_matrix/client/v3/sync?"){
+ assert!(request.contains("filter="));
+ match mode.load(SeqCst){
+ 0=>json!({"next_batch":"empty"}),
+ 1=>{status=403;json!({"errcode":"M_FORBIDDEN","error":"denied"})},
+ 2=>{
+ let mut joined=json!({});
+ for i in 0..120{
+ let rid=format!("!room{i}:localhost");
+ joined[rid]=json!({"state":{"events":[
+ {"type":"m.room.member","state_key":"@demo:localhost","sender":"@demo:localhost","origin_server_ts":42,"event_id":format!("$m{i}"),"content":{"membership":"join"}},
+ {"type":"m.room.encryption","state_key":"","sender":"@demo:localhost","origin_server_ts":42,"event_id":format!("$k{i}"),"content":{"algorithm":"m.megolm.v1.aes-sha2"}}]},
+ "timeline":{"events":[],"limited":false}});
+ }
+ json!({"next_batch":"joined","rooms":{"join":joined}})
+ },
+ 3=>{status=401;json!({"errcode":"M_UNKNOWN_TOKEN","error":"revoked"})},
+ _=>{mode.store(0,SeqCst);continue}
+ }
+ }else if request.starts_with("POST /token "){
  if request.contains("grant_type=refresh_token")&&request.contains("refresh_token=renew1"){json!({"access_token":"access2","refresh_token":"renew2","token_type":"Bearer","expires_in":3600})}
  else if request.contains("code_verifier="){json!({"access_token":"access1","refresh_token":"renew1","token_type":"Bearer","expires_in":3600})}else{json!({})}
  }else if request.contains("/whoami"){json!({"user_id":"@demo:localhost","device_id":"SYNTH"})}
  else if request.contains("versions"){json!({"versions":["v1.15"]})}else if !request.contains("auth_metadata"){json!({})}else{json!({"issuer":"https://example.org/","authorization_endpoint":"https://example.org/auth","token_endpoint":format!("{base}/token"),"revocation_endpoint":"https://example.org/revoke","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"]})}.to_string();
- let _=write!(s,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data);
+ let _=write!(s,"HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data);
  });
  tokio::runtime::Runtime::new().unwrap().block_on(async{
  let c=Client::builder().handle_refresh_tokens().homeserver_url(&origin).build().await.unwrap();
@@ -257,7 +318,7 @@ fn sdk_pkce(){
  let redirect=callback(&format!("{redirect}#"),a.state.secret()).unwrap();
  oauth.finish_login(redirect.clone().into()).await.unwrap();
  assert!(oauth.finish_login(redirect.into()).await.is_err());
- let dir=std::env::temp_dir().join(format!("trace-exchange-{}",std::process::id()));
+ let dir=std::env::temp_dir().join(format!("trace-exchange-{}-{:?}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
  std::fs::create_dir(&dir).unwrap();
  let cipher=XChaCha20Poly1305::new((&[3u8;32]).into());
  install(&c,origin.clone(),dir.clone(),cipher.clone(),"synthetic".into()).unwrap();
@@ -269,5 +330,21 @@ fn sdk_pkce(){
  let next=Client::builder().homeserver_url(&origin.clone()).build().await.unwrap();
  next.restore_session(AuthSession::OAuth(Box::new(restored))).await.unwrap();
  assert!(next.access_token().as_deref()==Some("access2")&&next.session_tokens().unwrap().refresh_token.as_deref()==Some("renew2"));
+ let mut slot=Some(Session{client:next,room:None});
+ let req=json!({"op":"rooms"});
+ control.store(4,SeqCst);
+ assert_eq!(handle(&mut slot,req.clone()).await.unwrap().as_array().unwrap().len(),0);
+ control.store(1,SeqCst);
+ assert!(handle(&mut slot,req.clone()).await.is_err());
+ assert_eq!(STAGE.with(|s|s.get()),"sync-scope");
+ control.store(2,SeqCst);
+ assert_eq!(handle(&mut slot,req.clone()).await.unwrap().as_array().unwrap().len(),120);
+ assert!(handle(&mut slot,json!({"op":"select","room":"!room0:localhost"})).await.is_ok());
+ control.store(0,SeqCst);
+ assert!(handle(&mut slot,json!({"op":"timeline","room":"!room0:localhost"})).await.is_err());
+ assert_eq!(STAGE.with(|s|s.get()),"locked");
+ control.store(3,SeqCst);
+ assert!(handle(&mut slot,req).await.is_err());
+ assert_eq!(STAGE.with(|s|s.get()),"sync-auth");
  });
 }
