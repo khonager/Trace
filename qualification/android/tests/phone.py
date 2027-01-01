@@ -27,8 +27,8 @@ def find(label=None, index=None, timeout=55):
         except (ValueError, ET.ParseError, sp.SubprocessError):
             continue
         nodes = [n for n in tree.iter('node') if n.get('package') == app]
-        if label in ('Verify device','Retry unlock','Recovery incomplete. Check your recovery key and connection.'):
-            assert not any(v in ('outbound','inbound') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
+        if label in ('Verify device','Try again','Recovery incomplete. Check your recovery key and connection.'):
+            assert not any(v in ('outbound','inbound','HistoryLab','freshpeer','freshandroid') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
         fields = [n for n in nodes if n.get('class') == 'android.widget.EditText']
         if index is not None:
             if len(fields) > index:
@@ -111,11 +111,23 @@ def exercise(password,root):
     try:
         tap(find('HistoryLab'))
         find('freshpeer',timeout=12)
-        find('Offline or delayed. Showing recent messages.',timeout=35)
+        find('Offline · Reconnecting…',timeout=35)
+        shell('am','force-stop',app)
+        start()
+        find('Offline · Reconnecting…',timeout=20)
+        tap(find('HistoryLab'))
+        find('freshandroid',timeout=14)
+        find('freshpeer')
+        print('LAB offline cold restart opened chat with original messages',flush=True)
         capture('offline')
         print('LAB offline warm room visible',flush=True)
     finally:
         sp.check_call(['adb','reverse','tcp:18443','tcp:18443'])
+    for _ in range(14):
+        if find('Send').get('enabled')=='true':break
+        time.sleep(1)
+    else:raise RuntimeError('offline did not reconnect')
+    print('LAB automatically reconnected without login',flush=True)
     logs=sp.check_output(['adb','logcat','-d','-s','flutter:I'])
     timings=re.findall(rb'TRACE_FRAME (cold|warm) ([0-9]+)',logs)
     print('LAB entry to rendered Flutter frame microseconds',timings,flush=True)
@@ -126,10 +138,34 @@ def exercise(password,root):
     find('freshandroid')
     find('freshpeer')
     shell('am','force-stop',app)
+    from pathlib import Path
+    lag=Path('/tmp/lab-timeout')
+    lag.touch()
+    try:
+        start()
+        find('Offline · Reconnecting…',timeout=22)
+        find('HistoryLab')
+        print('LAB cold timeout retained room list',flush=True)
+        shell('am','force-stop',app)
+    finally:lag.unlink()
+    mismatch=Path('/tmp/lab-mismatch')
+    mismatch.touch()
+    try:
+        start()
+        find('This session does not match the saved device. Access is blocked.')
+        find('Try again')
+        shell('am','force-stop',app)
+        print('LAB account mismatch blocked',flush=True)
+    finally:mismatch.unlink()
+    start()
+    tap(find('HistoryLab'))
+    find('freshpeer')
+    shell('am','force-stop',app)
     print('LAB Android restarted without recovery',flush=True)
 
 
 def revoked():
     start()
-    find('Retry unlock')
+    find('This session is no longer active. Your local data is still here.')
+    find('Try again')
     print('LAB Android revoked session blocked at startup',flush=True)

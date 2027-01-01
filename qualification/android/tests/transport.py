@@ -36,6 +36,19 @@ def start(port, tls, password):
                 return
             data=self.rfile.read(size)
             path=self.path.partition('?')[0]
+            if path.endswith('/whoami'):
+                from pathlib import Path
+                if Path('/tmp/lab-mismatch').exists():
+                    body=json.dumps({'user_id':'@bravo:localhost','device_id':'OTHER'}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type','application/json')
+                    self.send_header('Content-Length',str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if Path('/tmp/lab-timeout').exists():
+                    import time
+                    time.sleep(9)
             stage='login' if path.endswith('/login') else 'versions' if path.endswith('/versions') else 'sync' if path.endswith('/sync') else 'matrix'
             if stage=='login' and self.command=='POST':
                 obj=json.loads(data)
