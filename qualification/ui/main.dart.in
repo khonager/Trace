@@ -217,97 +217,133 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     reportProgress('Signed in. Loading encrypted chats…');
     try {
       rooms = await sdk.rooms();
+      recent.removeWhere((id,_)=>!rooms.any((r)=>r["id"]==id));
     } catch (_) {
-      rooms = [];
+      recent.clear();rooms = [];
       rethrow;
     }
   }
 
-  Future<void> enter(dynamic room) async {
+  final recent=<String,({List<MatrixMessage> messages,PageStorageBucket bucket,Duration at})>{};
+  final clock=Stopwatch()..start();
+  PageStorageBucket bucket=PageStorageBucket();
+  int generation=0;
+  bool checking=false;
+  void remember(){
+    recent.remove(sdk.selected);
+    if(rows.length>100 || rows.fold<int>(0,(n,m)=>n+m.body.length)>131072)return;
+    recent[sdk.selected]=(messages:rows,bucket:bucket,at:clock.elapsed);
+    while(recent.length>8){recent.remove(recent.keys.first);}
+  }
+
+  void enter(dynamic room) {
+    if(busy||page!='rooms')return;
+    timer?.cancel();
+    generation++;
+    final String id=room['id'];
+    sdk.selected=id;
+    recent.removeWhere((_,v)=>clock.elapsed-v.at>const Duration(minutes:5));
+    final cached=recent.remove(id);
+    if(cached!=null)recent[id]=cached;
     setState((){
       title=room['name'];
-      rows=[];
-      page='opening';
-      progress='Opening encrypted chat…';
+      rows=cached?.messages??[];
+      bucket=cached?.bucket??PageStorageBucket();
+      page=cached==null?'opening':'chat';
+      checking=true;
+      error='';
     });
-    await sdk.select(room['id']);
-    try {
-      await chat();
-    } on SignInFailure catch (failure) {
-      error=failure.label;
-    } catch (_) {
-      error = 'Chat refresh failed. Return to chats and retry.';
-    }
+    unawaited(poll());
   }
 
   Future<void> chat() async {
-    rows = await sdk.timeline();
-    page = 'chat';
-    schedule();
+    page='chat';
+    checking=true;
+    schedule(now:true);
   }
 
-  void schedule() {
+  void schedule({bool now=false}) {
     timer?.cancel();
-    if (active && mounted && page == 'chat') {
-      timer = Timer(Duration(seconds: error.isEmpty ? 2 : 10), poll);
+    if (active && mounted && (page=='chat'||page=='opening')) {
+      timer=Timer(now?Duration.zero:Duration(seconds:error.isEmpty?2:10),poll);
     }
   }
 
+  bool get stale => error=='Offline or delayed. Showing recent messages.';
+  void purge(){
+    recent.clear();
+    rows=[];
+    bucket=PageStorageBucket();
+    draft.clear();
+    secret.clear();
+    generation++;
+    page='rooms';
+    rooms=[];
+    checking=false;
+  }
+  bool temporary(String code)=>const {'sync-network','sync-timeout','sync-rate','sync-server'}.contains(code);
   Future<void> poll() async {
-    if (!active || !mounted || page != 'chat' || polling) return;
-    if (busy) {
-      schedule();
-      return;
-    }
-    polling = true;
-    final room = sdk.selected;
+    if (!active || !mounted || (page!='chat'&&page!='opening') || polling) return;
+    if(busy){schedule();return;}
+    polling=true;
+    final ticket=generation;
+    final id=sdk.selected;
     try {
-      final next = await sdk.timeline();
-      if (mounted && page == 'chat' && room == sdk.selected) {
-        setState(() {
-          rows = next;
-          if (error == 'Sync interrupted') error = '';
-        });
-      }
-    } on SignInFailure catch (failure) {
-      if(mounted && page=='chat' && room==sdk.selected){
+      final (next,allowed)=await sdk.recent(recent.keys.toList());
+      if(!mounted)return;
+      recent.removeWhere((key,_)=>!allowed.contains(key));
+      if(ticket!=generation||id!=sdk.selected||!active||busy)return;
+      setState((){
+        rows=next;page='chat';checking=false;remember();
+        if(stale||error=='Connection interrupted. Retrying…')error='';
+      });
+    } catch(e) {
+      if(!mounted)return;
+      final reason=e is SignInFailure?e.stage:'';
+      if(!temporary(reason)){
         setState((){
-          if(failure.label.startsWith('Cannot confirm encrypted room access')) rows=[];
-          error='Sync interrupted';
+          purge();
+          error=e is SignInFailure?e.label:'Cannot confirm room access. Refresh chats.';
         });
-      }
-    } catch (_) {
-      if (mounted && page == 'chat' && error.isEmpty) {
-        setState(() => error = 'Sync interrupted');
+      }else if(ticket==generation&&!busy){
+        setState((){
+          checking=false;
+          if(error.isEmpty)error=page=='opening'?'Connection interrupted. Retrying…':'Offline or delayed. Showing recent messages.';
+        });
       }
     } finally {
-      polling = false;
-      schedule();
+      polling=false;
+      schedule(now:ticket!=generation);
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     active = state == AppLifecycleState.resumed;
-    schedule();
+    schedule(now:active);
   }
 
   Future<void> send() async {
     final body = draft.text;
     if (body.trim().isEmpty) return;
+    generation++;
     try {
       await sdk.send(body);
-    } catch (_) {
+    } catch (e) {
+      if(e is SignInFailure && const {'sync-auth','sync-scope','room-access','sync-crypto','locked'}.contains(e.stage)){
+        purge();error=e.label;return;
+      }
       error = 'Encrypted send unconfirmed. Check the chat and device verification before retrying.';
       return;
     }
-    if (!mounted) return;
+    if (!mounted || page!='chat') return;
     if (draft.text == body) draft.clear();
     await chat();
   }
 
   @override
   void dispose() {
+    recent.clear();
     WidgetsBinding.instance.removeObserver(this);
     timer?.cancel();
     for (final c in [user, server, password, secret, draft]) {
@@ -331,6 +367,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   void back(){
     if(busy||!inside)return;
     timer?.cancel();
+    generation++;
     FocusManager.instance.primaryFocus?.unfocus();
     setState((){
       page='rooms';rows=[];secret.clear();draft.clear();error='';
@@ -374,8 +411,9 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       leading:inside?BackButton(onPressed:back):null,
       actions:[
         if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:()=>run(list)),
+        if(page=='chat'&&checking)const Center(child:Text('Updating…')),
         if(page=='chat')IconButton(tooltip:'Optional history recovery',icon:const Icon(Icons.key_outlined),onPressed:busy?null:(){
-          timer?.cancel();setState((){page='verify';error='';});
+          generation++;timer?.cancel();setState((){page='verify';error='';});
         }),
         if(inside)const Padding(padding:EdgeInsets.only(right:18),child:Icon(Icons.lock_outline,size:20)),
       ],
@@ -389,17 +427,19 @@ class _Home extends State<Home> with WidgetsBindingObserver {
               const LinearProgressIndicator(),
               if (progress.isNotEmpty) Text(progress),
             ],
+            if(page=='opening'&&checking)const Text('Opening encrypted chat…'),
+            
             if (error.isNotEmpty) Text(error),
             if(page=='rooms')
               Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':error.isEmpty?'No joined encrypted chats found.':'Refresh chats to retry.')):
                 ListView.builder(key:const PageStorageKey('rooms'),itemCount:rooms.length,itemBuilder:(context,i){
                   final r=rooms[i];
-                  return traceRoomRow(r['id'],r['name'],()=>run(()=>enter(r)));
+                  return traceRoomRow(r['id'],r['name'],()=>enter(r));
                 }))
             else if(page=='chat') ...[
               Expanded(child:rows.isEmpty?const Center(child:Text('No recent messages')):
-                MessageList(key:ValueKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
-                  onLoadOlder:()async{},itemBuilder:(context,i)=>bubble(rows[rows.length-i-1]))),
+                PageStorage(bucket:bucket,child:MessageList(key:PageStorageKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
+                  onLoadOlder:()async{},itemBuilder:(context,i)=>bubble(rows[rows.length-i-1])))),
               Padding(padding:const EdgeInsets.all(10),child:Row(children:[
                 Expanded(child:TextField(controller:draft,minLines:1,maxLines:4,
                   decoration:const InputDecoration(hintText:'Message',filled:true,border:OutlineInputBorder(borderSide:BorderSide.none,borderRadius:BorderRadius.all(Radius.circular(25)))))),
@@ -414,7 +454,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                       action('Retry unlock', start),
                     if (page == 'login') ...[
                       const Text(
-                        'Use the Matrix.org browser or a trusted password server. This creates a separate device. Encrypted chat requires verified recovery and backup.',
+                        'Use the Matrix.org browser or a trusted password server. This creates a separate device. New encrypted messages do not require a backup key. Older messages may stay locked.',
                       ),
                       SwitchListTile(
                         title: const Text('Matrix.org • browser sign-in'),

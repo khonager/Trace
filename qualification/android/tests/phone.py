@@ -86,6 +86,33 @@ def exercise(password):
     find('freshandroid')
     find('freshpeer',timeout=80)
     print('LAB Android new messages both ways rendered without recovery',flush=True)
+    def back():
+        shell('input','keyevent','KEYCODE_BACK')
+        find('Chats')
+    def capture(name):
+        from pathlib import Path
+        Path('/tmp/trace-'+name+'.png').write_bytes(sp.check_output(['adb','exec-out','screencap','-p']))
+    back()
+    tap(find('SecondLab'))
+    find('No recent messages')
+    back()
+    tap(find('HistoryLab'))
+    find('freshpeer')
+    capture('warm')
+    back()
+    shell('input','keyevent','KEYCODE_WAKEUP')
+    sp.check_call(['adb','reverse','--remove','tcp:18443'])
+    try:
+        tap(find('HistoryLab'))
+        find('freshpeer',timeout=12)
+        capture('offline')
+        print('LAB offline warm room visible',flush=True)
+    finally:
+        sp.check_call(['adb','reverse','tcp:18443','tcp:18443'])
+    logs=sp.check_output(['adb','logcat','-d','-s','flutter:I'])
+    timings=re.findall(rb'TRACE_FRAME (cold|warm) ([0-9]+)',logs)
+    print('LAB entry to rendered Flutter frame microseconds',timings,flush=True)
+    assert sum(x==b'warm' for x,y in timings)>=2
     shell('am','force-stop',app)
     start()
     tap(find('HistoryLab'))

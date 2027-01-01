@@ -49,6 +49,21 @@ jobs:
           sed -i "s/('arm64-v8a','AArch64'),//" verify.py
           python3 verify.py
           cd ..
+          python3 - <<'PY'
+          from pathlib import Path
+          f=Path('ui/main.dart.in')
+          f.write_text(f.read_text().replace('  void enter(dynamic room) {',"""  Stopwatch? probe;
+            bool warm=false;
+            void enter(dynamic room) {
+              probe=Stopwatch()..start();""").replace("if(cached!=null)recent[id]=cached;","warm=cached!=null;if(cached!=null)recent[id]=cached;").replace('  Widget bubble(MatrixMessage msg) {',"""  Widget bubble(MatrixMessage msg) {
+              final timer=probe;
+              if(timer!=null){
+                probe=null;
+                WidgetsBinding.instance.addPostFrameCallback((_){
+                  debugPrint('TRACE_FRAME ${warm?"warm":"cold"} ${timer.elapsedMicroseconds}');
+                });
+              }"""))
+          PY
           TRACE_UI="$GITHUB_WORKSPACE" bash stage.sh
 
           cd ..
@@ -62,3 +77,12 @@ jobs:
           disable-linux-hw-accel: false
           script: |
             bash qualification/android/tests/run.sh
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: synthetic-navigation
+          path: |
+            /tmp/trace-warm.png
+            /tmp/trace-offline.png
+          retention-days: 3
