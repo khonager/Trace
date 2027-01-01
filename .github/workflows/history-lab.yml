@@ -85,4 +85,5 @@ jobs:
           path: |
             /tmp/trace-warm.png
             /tmp/trace-offline.png
+            /tmp/trace-second.png
           retention-days: 3

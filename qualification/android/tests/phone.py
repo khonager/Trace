@@ -95,6 +95,10 @@ def exercise(password,root):
     back()
     tap(find('SecondLab'))
     find('No recent messages')
+    fill(0,'buyoranges')
+    tap(find('Send'))
+    find('buyoranges')
+    time.sleep(3)
     (root/'away').touch()
     for _ in range(25):
         if (root/'sent').exists():break
@@ -120,6 +124,14 @@ def exercise(password,root):
         find('freshpeer')
         print('LAB offline cold restart opened chat with original messages',flush=True)
         capture('offline')
+        back()
+        tap(find('SecondLab'))
+        find('buyoranges',timeout=14)
+        capture('second')
+        back()
+        tap(find('HistoryLab'))
+        find('whileaway',timeout=14)
+        print('LAB two offline rooms reopened after process death and navigation',flush=True)
         print('LAB offline warm room visible',flush=True)
     finally:
         sp.check_call(['adb','reverse','tcp:18443','tcp:18443'])

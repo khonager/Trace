@@ -272,7 +272,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   final clock=Stopwatch()..start();
   PageStorageBucket bucket=PageStorageBucket();
   int generation=0;
-  bool checking=false;
+  bool checking=false, limited=false;
   void remember(){
     recent.remove(sdk.selected);
     if(rows.length>100 || rows.fold<int>(0,(n,m)=>n+m.body.length)>131072)return;
@@ -294,19 +294,19 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       rows=cached?.messages??[];
       bucket=cached?.bucket??PageStorageBucket();
       page=cached==null?'opening':'chat';
-      checking=true;
+      checking=true;limited=false;
       error='';
     });
-    if(cached==null&&offline){
-      unawaited(openLocal(generation));
-    }else{unawaited(poll());}
+    unawaited(openLocal(generation));
   }
 
   Future<void> openLocal(int ticket)async{
     try{
-      final local=await sdk.cached();
+      final (local,trimmed)=await sdk.cached();
       if(!mounted||ticket!=generation)return;
-      setState((){rows=local;page='chat';checking=false;});
+      if(local.isNotEmpty||offline||page=='chat'){
+        setState((){rows=local;limited=trimmed;page='chat';checking=!offline;});
+      }
     }catch(_){
       if(!mounted||ticket!=generation)return;
     }
@@ -349,12 +349,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final ticket=generation;
     final id=sdk.selected;
     try {
-      final (next,allowed)=await sdk.recent(recent.keys.toList());
+      final (next,allowed,trimmed)=await sdk.recent(recent.keys.toList());
       if(!mounted)return;
       recent.removeWhere((key,_)=>!allowed.contains(key));
       if(ticket!=generation||id!=sdk.selected||!active||busy)return;
       setState((){
-        rows=next;page='chat';checking=false;remember();
+        rows=next;limited=trimmed;page='chat';checking=false;remember();
         offline=false;failures=0;
       });
     } catch(e) {
@@ -492,6 +492,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
             if(page=='opening'&&checking)const Text('Opening chat…'),
             
             if (offline) const Text('Offline · Reconnecting…'),
+            if(page=='chat'&&limited)const Text('Only recent messages are saved on this device.'),
             if (error.isNotEmpty) Text(error),
             if(page=='rooms')
               Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
@@ -500,7 +501,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                   return traceRoomRow(r['id'],r['name'],()=>enter(r));
                 }))
             else if(page=='chat') ...[
-              Expanded(child:rows.isEmpty?Center(child:Text(offline?'Waiting for connection…':'No recent messages')):
+              Expanded(child:rows.isEmpty?Center(child:Text(offline?'No messages saved here yet.':'No recent messages')):
                 PageStorage(bucket:bucket,child:MessageList(key:PageStorageKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
                   onLoadOlder:()async{},itemBuilder:(context,i)=>bubble(rows[rows.length-i-1])))),
               Padding(padding:const EdgeInsets.all(10),child:Row(children:[

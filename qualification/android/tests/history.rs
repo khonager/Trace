@@ -1,5 +1,9 @@
 // Compile the shipping request handler directly. All setup below is test-only.
 include!("../src/lib.rs");
+async fn sync(c:&Client)->Result<()> {
+ for _ in 0..2{c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await?;}
+ Ok(())
+}
 use matrix_sdk::{
     attachment::{AttachmentConfig, AttachmentInfo, BaseAudioInfo, BaseImageInfo},
     ruma::api::client::uiaa,
@@ -236,6 +240,11 @@ impl Phone {
     }
 }
 async fn scenario() -> Result<()> {
+    let (bounded,limited)=merge(vec![],(0..4100).map(|i|json!({"id":i.to_string(),"time":i})).collect(),false);
+    assert!(limited && bounded.len()==4096);
+    let (bounded,limited)=merge(vec![],(0..100).map(|i|json!({"id":i.to_string(),"time":i,"body":"x".repeat(32000)})).collect(),false);
+    assert!(limited && bounded.len()<100 && serde_json::to_vec(&bounded)?.len()<=MAX_BYTES);
+    println!("LAB room count and byte bounds passed");
     let mut a = Phone::new("alpha", "phone-a");
     let mut b = Phone::new("bravo", "phone-b");
     println!("LAB clean stores and logins");
@@ -256,9 +265,21 @@ async fn scenario() -> Result<()> {
     let recv = b.send("inbound").await?;
     a.text(&recv, "inbound").await?;
     b.text(&recv, "inbound").await?;
+    let wrong=XChaCha20Poly1305::new((&[7u8;32]).into());
+    assert!(read_room(&a.c(),&a.r(),&wrong).await.is_err());
+    let before=a.run("cached",json!({})).await?;
+    assert!(before[0].as_array().unwrap().iter().filter(|v|v["id"]==sent).count()==1);
+    let edit=b.r().send_raw("m.room.message",json!({"msgtype":"m.text","body":"* revised","m.new_content":{"msgtype":"m.text","body":"revised"},"m.relates_to":{"rel_type":"m.replace","event_id":recv}})).await?;
+    b.encrypted(&json!(edit.response.event_id)).await?;
+    a.text(&recv,"revised").await?;
+    b.r().redact(&EventId::parse(recv.as_str().unwrap())?,None,None).await?;
+    a.run("rooms",json!({})).await?;
+    let after=a.run("cached",json!({})).await?;
+    assert!(!after[0].as_array().unwrap().iter().any(|v|v["id"]==recv));
+    println!("LAB encrypted edit, redaction, duplicate suppression and wrong key passed");
     println!("LAB no backup, encrypted wire and both directions passed");
     a.restart().await?;
-    a.text(&recv,"inbound").await?;
+    a.text(&sent,"outbound").await?;
     if std::env::var("TRACE_LAB_EMULATOR").is_ok(){
         a.post("createRoom",json!({"name":"SecondLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
         std::fs::write(root().join("ready"),b"ok")?;
