@@ -213,7 +213,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   Future<void> list() async {
     page = 'rooms';
     reportProgress('Signed in. Loading encrypted chats…');
-    rooms = await sdk.rooms();
+    try {
+      rooms = await sdk.rooms();
+    } catch (_) {
+      rooms = [];
+      rethrow;
+    }
   }
 
   Future<void> enter(dynamic room) async {
@@ -222,6 +227,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     page = 'verify';
     try {
       await chat();
+    } on SignInFailure catch (failure) {
+      error = failure.label;
     } catch (_) {
       error = 'Check your connection or verify this device.';
     }
@@ -397,6 +404,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                     if (page == 'rooms') ...[
                       Text(sdk.me),
                       action('Refresh encrypted chats', list),
+                      if (!busy && error.isEmpty && rooms.isEmpty)
+                        const Text('No joined encrypted chats found.'),
                       for (final r in rooms)
                         ListTile(
                           leading: const Icon(Icons.lock_outline),
