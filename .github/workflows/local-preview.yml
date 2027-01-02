@@ -19,6 +19,8 @@ jobs:
         run: |
           set -euo pipefail
           sed -i '/^dependencies:$/a\  ffi: ^2.1.4' pubspec.yaml
+          # Use Ubuntu's packaged SQLite for this host-only widget test.
+          printf '\nhooks:\n  user_defines:\n    sqlite3:\n      source: system\n' >> pubspec.yaml
           flutter pub get
           mkdir lib/rust_beta
           for src in qualification/ui/*.dart.in; do cp "$src" "lib/rust_beta/$(basename "$src" .in)"; done
@@ -27,5 +29,6 @@ jobs:
           cp qualification/preview_test.dart.in test/local_preview_test.dart
           flutter test test/local_preview_test.dart --reporter expanded
       - name: Native cache and denial regression
+        if: always() && !cancelled()
         working-directory: qualification/android
-        run: CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --lib unavailable_history
+        run: CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --lib -- --test-threads=1

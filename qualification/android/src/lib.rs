@@ -745,6 +745,9 @@ fn sdk_pkce(){
  assert!(history(&s.client,r).await.is_err());
  assert_eq!(STAGE.with(|s|s.get()),"room-access");
  assert!(handle(&mut slot,cached.clone()).await.is_err());
+ let mut denied_preview=cached.clone();
+ denied_preview["preview"]=json!(true);
+ assert!(handle(&mut slot,denied_preview).await.is_err());
  assert!(handle(&mut slot,other).await.is_ok());
  control.store(0,SeqCst);
  let s=slot.as_ref().unwrap();
@@ -806,4 +809,9 @@ async fn repeated_resume(origin:&str,root:&std::path::Path,control:&std::sync::a
  let timeline=json!({"op":"timeline","direct":true,"room":cached["room"]});
  let rows=handle(&mut slot,timeline).await.unwrap();
  assert_eq!(rows[1]["body"],"fixture round trip");
+ let mut preview=cached.clone();
+ preview["preview"]=json!(true);
+ let recent=handle(&mut slot,preview).await.unwrap();
+ assert_eq!(recent[0].as_array().unwrap().len(),1);
+ assert_eq!(recent[0][0]["body"],"fixture round trip");
 }
