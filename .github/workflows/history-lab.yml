@@ -44,6 +44,9 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib sdk_pkce
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --test history --no-run
           export PATH="$RUNNER_TEMP/lab/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+          sed -i 's|../src/lib.rs|dev120.inc|' tests/history.rs
+          TRACE_BEFORE=1 python tests/launch.py
+          sed -i 's|dev120.inc|../src/lib.rs|' tests/history.rs
           python tests/launch.py
           # Backdate only our synthetic offline timestamps, not auth or device clocks.
           python3 - <<'PY'
@@ -72,6 +75,17 @@ jobs:
                 });
               }"""))
           PY
+          python3 - <<'PY'
+          from pathlib import Path
+          f=Path('ui/main.dart.in')
+          f.write_text(f.read_text().replace('      await sdk.initialize();',"""      await sdk.initialize();
+                if(profile.isNotEmpty && !injected){
+                  injected=true;
+                  await sdk.timeline();
+                }""").replace('  Future<void> start() async {','  bool injected=false;\\n  Future<void> start() async {').replace('    await Clipboard.setData(ClipboardData(text:report));',"""    await Clipboard.setData(ClipboardData(text:report));
+              if((await Clipboard.getData(Clipboard.kTextPlain))?.text!=report || report.contains('localhost') || report.contains('freshagain') || report.contains('@') || report.contains('://') || report.length>1200)throw StateError('unsafe diagnostic');
+              debugPrint('LAB diagnostic safe copy $screen');"""))
+          PY
           TRACE_UI="$GITHUB_WORKSPACE" bash stage.sh
 
           cd ..
@@ -97,4 +111,5 @@ jobs:
             /tmp/trace-scroll.png
             /tmp/trace-third.png
             /tmp/trace-refresh.png
+            /tmp/trace-retry.png
           retention-days: 3

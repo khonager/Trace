@@ -246,6 +246,8 @@ def revoked(password):
     find('Try again')
     print('LAB Android revoked session blocked at startup',flush=True)
 
+    tap(find('Copy diagnostic'))
+    find('Diagnostic copied')
     tap(find('Sign in again'))
     fill(0,'alpha')
     fill(1,password)
@@ -256,6 +258,12 @@ def revoked(password):
     find('receivedagain',timeout=75)
     shell('am','force-stop',app)
     start()
+    find('Cannot confirm encrypted room access. Refresh chats.')
+    from pathlib import Path
+    Path('/tmp/trace-retry.png').write_bytes(sp.check_output(['adb','exec-out','screencap','-p']))
+    tap(find('Copy diagnostic'))
+    find('Diagnostic copied')
+    tap(find('Try again'))
     tap(find('HistoryLab'))
     find('freshagain')
     find('receivedagain')

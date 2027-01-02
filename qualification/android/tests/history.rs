@@ -265,6 +265,25 @@ async fn scenario() -> Result<()> {
     let mut b = Phone::new("bravo", "phone-b");
     println!("LAB clean stores and logins");
     a.open().await?;
+    if std::env::var("TRACE_BEFORE").is_ok(){
+        assert!(a.run("resume",json!({"direct":true,"room":""})).await.is_err());
+        assert_eq!(STAGE.with(|s|s.get()),"room-access");
+        println!("LAB dev120 second resume reproduced room-access");
+        return Ok(())
+    }
+    let mut other=a.args.clone();
+    other["op"]=json!("resume");
+    other["root"]=json!(root().join("other"));
+    assert!(handle(&mut a.slot,other).await.is_err());
+    let mut wrong=a.args.clone();
+    wrong["op"]=json!("resume");
+    wrong["vault"]=json!(vec![0u8;32]);
+    assert!(handle(&mut a.slot,wrong).await.is_err());
+    let device=a.c().device_id().unwrap().to_owned();
+    a.run("resume",json!({"direct":true,"room":""})).await?;
+    assert!(a.c().device_id()==Some(&device));
+    assert!(a.run("select",json!({"room":"!missing:localhost"})).await.is_err());
+    println!("LAB second resume retained device, wrong root/vault and nonmember blocked");
     b.open().await?;
     let created=a.post("createRoom",json!({"name":"HistoryLab","is_direct":true,"preset":"private_chat","invite":["@bravo:localhost"],"initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
     let id = created["room_id"].as_str().unwrap();
