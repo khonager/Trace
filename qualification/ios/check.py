@@ -9,11 +9,13 @@ if sys.argv[1]=='instrument':
     swift=delegate.read_text()
     guard='url.scheme == "https", url.host == "account.matrix.org", (url.port ?? 443) == 443,'
     assert swift.count(guard)==1
-    swift=swift.replace(guard,'url.scheme == "http", url.host == "127.0.0.1", url.port == 18748,')
+    swift=swift.replace(guard,'url.scheme == "https", url.host == "127.0.0.1", url.port == 18748,')
     swift=swift.replace('    if !auth.start() {','''    let started = auth.start()
     try? Data("ok".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent(started ? "trace-started" : "trace-failed"))
     if !started {''')
     delegate.write_text(swift)
+    bridge=main.with_name('bridge.dart')
+    bridge.write_text(bridge.read_text().replace('https://matrix-client.matrix.org','https://127.0.0.1:18748'))
     source=main.read_text()
     anchor="    if (await File('${sdk.root}/trace-rust-v3/auth.v1').exists()) {"
     assert source.count(anchor)==1
@@ -32,27 +34,76 @@ if sys.argv[1]=='instrument':
       await Future<void>.delayed(const Duration(milliseconds:200));
     }
     await Future<void>.delayed(const Duration(seconds:1));
-    if(await keys.read(RustDeviceKeys.name)==null)await keys.provisionFresh();
+
     await mark('poll');
-    final first=await appleAuthorize(Uri.parse('http://127.0.0.1:18748/login'));
-    await mark('dart');
-    if(first.toString()!='com.github.khonager.trace:/login?code=synthetic&state=fixture')throw StateError('shape');
-    for(var attempt=0;attempt<2;attempt++){
-      try{
-        await sdk.finish(first);
-        throw StateError('unexpected session');
-      }on SignInFailure catch(e){
-        if(e.stage!='return-session')rethrow;
+    final phase=int.parse(await File('${Directory.systemTemp.path}/scenario').readAsString());
+    await configure((phase==0||phase==2?'a':'b')*32);
+    try{
+      if(phase<2){
+        await browser();
+        await mark('authorized');
+        if(page!='rooms'||rooms.length!=2)throw StateError('rooms');
+      }else{
+        await sdk.initialize();
+        if(phase==5)throw StateError('revocation');
+        final local=await sdk.local();
+        rooms=local.first as List;
+        offline=local.last as bool;
+        if(phase==4&&!offline)throw StateError('offline');
       }
+      if(rooms.length!=2)throw StateError('count');
+      await mark('rooms');
+      final id=rooms.firstWhere((r)=>r['name']=='First')['id'] as String;
+      sdk.selected=id;
+      if(phase==4){
+        final saved=await sdk.cached();
+        if(!saved.$1.any((m)=>m.body=='first-synthetic'&&m.sentByMe)||
+           !saved.$1.any((m)=>m.body=='second-synthetic'&&!m.sentByMe))throw StateError('cache');
+        await mark('cache');
+        for(var i=0;i<80;i++){
+          if(await File('${Directory.systemTemp.path}/online').exists())break;
+          await Future<void>.delayed(const Duration(milliseconds:500));
+        }
+        if((await sdk.rooms()).length!=2)throw StateError('reconnect');
+        await mark('reconnected');
+      }
+      await sdk.select(id);
+      page='chat';
+      Future<void> expectText(String value,bool own)async{
+        for(var n=0;n<16;n++){
+          rows=(await sdk.recent([id])).$1;
+          if(rows.any((m)=>!m.isUndecryptable&&m.sentByMe==own&&m.body==value)){
+            setState((){});
+            await WidgetsBinding.instance.endOfFrame;
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds:600));
+        }
+        throw StateError('decrypt');
+      }
+      if(phase==2||phase==3){
+        await expectText(phase==2?'first-synthetic':'second-synthetic',false);
+        await mark('decrypted');
+      }
+      if(phase==1||phase==2){
+        final body=phase==1?'first-synthetic':'second-synthetic';
+        draft.text=body;
+        await send();
+        if(draft.text.isNotEmpty||error.isNotEmpty)throw StateError('send');
+        await expectText(body,true);
+        await mark('echo');
+      }
+      if(phase==3)await expectText('first-synthetic',true);
+      await mark('success');
+    }on SignInFailure catch(e){
+      if(phase==5&&e.stage=='sync-auth'){await mark('revoked');return;}
+      await mark('error-'+e.stage);
+      rethrow;
+    }on StateError catch(e){
+      await mark('assertion');
+      rethrow;
     }
-    await mark('rejected');
-    await Future<void>.delayed(const Duration(seconds:1));
-    final pendingAuth=appleAuthorize(Uri.parse('http://127.0.0.1:18748/hold'));
-    await Future<void>.delayed(const Duration(seconds:3));
-    await authReturn.invokeMethod<void>('cancel');
-    if((await pendingAuth).hasScheme)throw StateError('cancel');
-    await mark('cancelled');
-    await File('${Directory.systemTemp.path}/trace-return').writeAsString('once');
+    return;
 """+anchor))
     sys.exit()
 device=sys.argv[1]
@@ -60,10 +111,9 @@ app='de.khonager.trace'
 def sim(op,*args):
     return sp.check_output(['xcrun','simctl',op,device,*args],timeout=120,stderr=sp.DEVNULL).decode().strip()
 tmp=Path(sim('get_app_container',app,'data'))/'tmp'
-stages='native configured rust frame ready poll started failed dart rejected cancelled return'.split()
+stages='native configured rust frame ready poll started failed authorized rooms cache reconnected decrypted echo success revoked assertion'.split()
 def snapshot():
-    result=sp.run(['pgrep','-f','/Runner.app/Runner'],stdout=sp.PIPE,stderr=sp.DEVNULL,timeout=5)
-    return ('process='+str(result.returncode==0),' '.join(k for k in stages if (tmp/('trace-'+k)).exists()))
+    return ('markers', ' '.join(k for k in stages if (tmp/('trace-'+k)).exists()))
 def exercise(op,*args):
     for k in stages: (tmp/('trace-'+k)).unlink(missing_ok=True)
     begin=time.monotonic()
@@ -84,36 +134,40 @@ def exercise(op,*args):
         if proc.poll() is None:proc.kill();proc.wait()
 def wait(name,value):
     marker=tmp/('trace-'+name)
-    for _ in range(180):
+    for _ in range(260):
+        if any(tmp.glob('trace-error-*')) or (tmp/'trace-assertion').exists():break
         if marker.exists() and marker.read_text()==value:
             marker.unlink()
             return
         time.sleep(.5)
     print('Synthetic stages',[(k,(tmp/('trace-'+k)).exists()) for k in stages],flush=True)
+    for code in ('storage','client','discovery','issuer','authorize','registration','exchange','return-session','return-state','return-issuer','save','sync-auth','sync-network','sync-timeout','room-access','send-encrypted','sync-store','sync-process','sync-response','identity','timeout'):
+        if (tmp/('trace-error-'+code)).exists():print('Rust stage',code,flush=True)
     raise RuntimeError('Missing '+name+' marker')
-from http.server import HTTPServer,BaseHTTPRequestHandler
-from threading import Thread
-class Fixture(BaseHTTPRequestHandler):
-    hits=0
-    def do_GET(self):
-        if self.path=='/login':
-            Fixture.hits+=1
-            print('Disposable authorize endpoint reached',flush=True)
-            self.send_response(302)
-            self.send_header('Location','com.github.khonager.trace:/login?code=synthetic&state=fixture')
-        else:
-            self.send_response(200)
-        self.end_headers()
-    def log_message(self,*args): pass
-with HTTPServer(('127.0.0.1',18748),Fixture) as server:
-    Thread(target=server.serve_forever,daemon=True).start()
-    for attempt in range(2):
-        exercise('launch',app)
-        try:
-            wait('return','once')
-        finally:
-            print('AuthenticationServices stages',snapshot(),flush=True)
-        assert Fixture.hits==attempt+1
-        print('Native return, Rust rejection without pending login, replay denial and cancellation passed',flush=True)
-        sim('terminate',app)
-    server.shutdown()
+import provider as lab
+import tempfile,os
+os.umask(0o077)
+with tempfile.TemporaryDirectory() as work:
+    root=Path(work)
+    srv=lab.boot(root)
+    try:
+        lab.seed()
+        front=lab.serve(root)
+        sim('keychain','add-root-cert',str(root/'root.pem'))
+        for i in range(6):
+            (tmp/'scenario').write_text(str(i))
+            lab.offline=(i==4)
+            if i==5:lab.mx('logout',{},lab.sessions['bravo'])
+            exercise('launch',app)
+            if i==4:
+                wait('cache','ok')
+                lab.offline=False
+                (tmp/'online').touch()
+            wait('revoked' if i==5 else 'success','ok')
+            print('Phase',i,snapshot(),flush=True)
+            sim('terminate',app)
+        assert lab.encrypted==2 and len(lab.sessions)==2
+        print('Two encrypted events, peer decrypt, echo, offline, reconnect, revocation passed',flush=True)
+    finally:
+        srv.terminate()
+        srv.wait(15)

@@ -23,8 +23,22 @@ jobs:
           flutter precache --ios
           flutter pub get
           dart analyze lib/rust_beta
-      - name: Compile ARM64 simulator SDK
-        run: bash qualification/ios/build.sh sim
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check disposable Synapse and PKCE provider
+        run: |
+          python3 -m pip install -q matrix-synapse==1.143.0 prometheus-client==0.21.1
+          python3 qualification/ios/provider.py
+      - name: Compile simulator SDK with disposable TLS origin
+        run: |
+          set -euo pipefail
+          cp lib/rust_beta/bridge.dart "$RUNNER_TEMP/trace-bridge.dart"
+          file=qualification/android/src/lib.rs
+          cp "$file" "$RUNNER_TEMP/trace-lib.rs"
+          trap 'cp "$RUNNER_TEMP/trace-lib.rs" "$file"' EXIT
+          sed -i '' -e 's|https://account\.matrix\.org|https://127.0.0.1:18748|g' -e 's|https://matrix-client\.matrix\.org|https://127.0.0.1:18748|g' "$file"
+          bash qualification/ios/build.sh sim
       - name: Boot iOS before Xcode linking
         timeout-minutes: 10
         run: |
@@ -42,7 +56,7 @@ jobs:
           flutter build ios --simulator --debug --config-only -t lib/rust_beta/main.dart
           (cd ios && pod install --silent)
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
-      - name: Exercise AuthenticationServices, reject orphan responses and test cancellation twice
+      - name: Exercise native S256 authorization, encrypted rooms, offline restart and revocation
         timeout-minutes: 19
         run: |
           set -euo pipefail
@@ -53,11 +67,13 @@ jobs:
         if: success()
         run: |
           set -euo pipefail
+          cp "$RUNNER_TEMP/trace-bridge.dart" lib/rust_beta/bridge.dart
+          git diff --exit-code -- qualification/android/src/lib.rs
           bash qualification/ios/build.sh device
           cp "$RUNNER_TEMP/trace-scene.swift" ios/Runner/SceneDelegate.swift
           cp "$RUNNER_TEMP/trace-app.swift" ios/Runner/AppDelegate.swift
           cp "$RUNNER_TEMP/trace-main.dart" lib/rust_beta/main.dart
-          ! grep -F '18748' ios/Runner/AppDelegate.swift lib/rust_beta/main.dart || exit 1
+          ! grep -F '18748' ios/Runner/AppDelegate.swift lib/rust_beta/*.dart || exit 1
           flutter build ios --release --no-codesign --no-tree-shake-icons -t lib/rust_beta/main.dart
           binary=build/ios/iphoneos/Runner.app/Runner
           lipo "$binary" -verify_arch arm64
