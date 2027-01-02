@@ -82,7 +82,7 @@ jobs:
                 if(profile.isNotEmpty && !injected){
                   injected=true;
                   await sdk.timeline();
-                }""").replace('  Future<void> start() async {','  bool injected=false;\\n  Future<void> start() async {').replace('    await Clipboard.setData(ClipboardData(text:report));',"""    await Clipboard.setData(ClipboardData(text:report));
+                }""").replace('  Future<void> start() async {','  bool injected=false;\n  Future<void> start() async {').replace('    await Clipboard.setData(ClipboardData(text:report));',"""    await Clipboard.setData(ClipboardData(text:report));
               if((await Clipboard.getData(Clipboard.kTextPlain))?.text!=report || report.contains('localhost') || report.contains('freshagain') || report.contains('@') || report.contains('://') || report.length>1200)throw StateError('unsafe diagnostic');
               debugPrint('LAB diagnostic safe copy $screen');"""))
           PY
