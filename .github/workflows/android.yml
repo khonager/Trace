@@ -316,7 +316,7 @@ jobs:
 
             Version: `${{ needs.build.outputs.build_name }}`
 
-            Limited Rust Android beta for existing encrypted rooms and text. Sign in to a separate session. Chat requires verified recovery and backup. Keep your existing recovery key and trusted device. Earlier app data remains separate. Calls, media sending, live typing and push are unavailable. Android browser login and secure storage need device testing.
+            Rust Android beta for existing encrypted rooms and text. Local chat previews show the latest available message and time. Recovery is optional for new chats. Older messages may need their original keys. Existing Rust sessions stay in place. Earlier app data remains separate. Calls, media sending, live typing and push are unavailable.
             In Obtainium, enable **Include prereleases** for this repository.
           files: release/${{ needs.build.outputs.artifact_name }}
           prerelease: true
