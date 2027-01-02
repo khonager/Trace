@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 fn persist(c:&Client,server:&str,dir:&std::path::Path,cipher:&XChaCha20Poly1305,identity:&str)->Result<()>{
  let file=dir.join("auth.v1");
  let data=serde_json::to_vec(&(server,c.user_id().ok_or("identity")?,saved(&c)?,identity))?;
@@ -242,6 +243,36 @@ fn sync_failure(e:&matrix_sdk::Error)->&'static str{
  E::SerdeJson(_)=>"sync-response",
  _=>"sync-process"}
 }
+// Only a denial from an account-wide request can invalidate the whole reader.
+fn room_failure(e:&matrix_sdk::Error)->&'static str{
+ match sync_failure(e){
+ "sync-scope"=>"room-access",
+ other=>other
+ }
+}
+fn room_denied_key(r:&Room)->Vec<u8>{format!("trace.denied.room.v1/{}",r.room_id()).into_bytes()}
+async fn room_denied(c:&Client,r:&Room)->Result<bool>{
+ Ok(c.state_store().get_custom_value(&room_denied_key(r)).await?.is_some_and(|v|!v.is_empty()))
+}
+async fn history(c:&Client,r:&Room)->Result<matrix_sdk::room::Messages>{
+ stage("sync-network");
+ match r.messages(matrix_sdk::room::MessagesOptions::backward()).await{
+ Ok(page)=>{
+ stage("sync-store");
+ if room_denied(c,r).await?{c.state_store().set_custom_value(&room_denied_key(r),vec![]).await?;}
+ Ok(page)
+ },
+ Err(e)=>{
+ let reason=room_failure(&e);
+ if reason=="room-access"{
+ // Preserve sealed history, but require a successful read before exposing it again.
+ stage("sync-store");
+ c.state_store().set_custom_value(&room_denied_key(r),vec![1]).await?;
+ }
+ stage(reason);Err(e.into())
+ }
+ }
+}
 async fn sync_saved(c:&Client,cipher:&XChaCha20Poly1305)->Result<()>{
  for _ in 0..2{ stage("sync-network");let response=c.sync_once(SyncSettings::default().timeout(Duration::from_millis(150))).await.map_err(|e|{stage(sync_failure(&e));e})?;stage("sync-store");apply_updates(c,cipher,response).await?; }
  Ok(())
@@ -372,7 +403,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  stage("room-access");
  let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
  let r=c.get_room(&id).ok_or("membership")?;
- if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted(){return Err("membership".into())}
+ if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted()||room_denied(c,&r).await?{return Err("membership".into())}
  stage("sync-store");
  // The SDK persists sync chunks. Room::messages pages are not inserted
  // into that cache, so merge the separately sealed pages for this room.
@@ -390,7 +421,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  let (saved,limited)=read_room(c,&r,cipher).await?;
  let (merged,limited)=merge(saved,changes,limited);
- if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted(){stage("room-access");return Err("membership".into())}
+ if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted()||room_denied(c,&r).await?{stage("room-access");return Err("membership".into())}
  return Ok(json!([visible(&merged),limited]))
  }
  if *offline{owner_check(c).await?;*offline=false;}
@@ -424,9 +455,10 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  return Ok(json!(list))
  }
  if op=="select"{
+ stage("room-access");
  let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
  let r=c.joined_rooms().into_iter().find(|r|r.room_id()==id).ok_or("membership")?;
- if !r.latest_encryption_state().await?.is_encrypted(){return Err("encryption".into())}
+ if !r.latest_encryption_state().await.map_err(|e|{stage(room_failure(&e));e})?.is_encrypted(){return Err("encryption".into())}
  *room=Some(r);return Ok(json!(true))
  }
  // Resolve against this client's in-memory room registry on every request.
@@ -449,7 +481,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  stage("sync-network");
  if op=="timeline"{tokio::time::timeout(Duration::from_secs(15),sync_saved(c,cipher)).await??;}else{sync_saved(c,cipher).await?;}
  stage("room-access");
- if r.state()!=matrix_sdk::RoomState::Joined || !r.latest_encryption_state().await?.is_encrypted(){return Err("membership".into())}
+ if r.state()!=matrix_sdk::RoomState::Joined || !r.latest_encryption_state().await.map_err(|e|{stage(room_failure(&e));e})?.is_encrypted(){return Err("membership".into())}
  // Recovery authorizes historical key import. Fresh Olm/Megolm exchange
  // uses the SDK's recipient policy independently of backup availability.
  if recovery || op=="media" {
@@ -469,7 +501,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  },
  "timeline"=>{
  let mut rows=vec![];
- for e in r.messages(matrix_sdk::room::MessagesOptions::backward()).await.map_err(|e|{stage(sync_failure(&e));e})?.chunk{
+ for e in history(c,r).await?.chunk{
  let v:Value=serde_json::from_str(e.raw().json().get())?;
  if let Some(row)=event(&v,e.encryption_info().is_some()){rows.push(row)}
  }
@@ -515,7 +547,7 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  if !READER.lock().map_err(|_|"lock")?.as_ref().is_some_and(|active|std::sync::Arc::ptr_eq(active,&reader)){
  return Ok(json!({"failure":"room-access"}))
  }
- return Ok(match answer{Ok(Ok(v))=>v,_=>json!({"failure":"sync-store"})})
+ return Ok(match answer{Ok(Ok(v))=>v,Ok(Err(_)) if STAGE.with(|s|s.get())=="room-access"=>json!({"failure":"room-access"}),_=>json!({"failure":"sync-store"})})
  }
  let closing=request["op"]=="close";
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
@@ -552,6 +584,19 @@ mod verifier {
  }
 }
 
+#[test]
+fn unavailable_history_does_not_replace_decrypted_content(){
+ let encrypted=json!({"event_id":"$older","sender":"@demo:localhost","origin_server_ts":42,"type":"m.room.encrypted"});
+ let locked=event(&encrypted,false).unwrap();
+ assert_eq!(locked["type"],"locked");
+ let readable=json!({"id":"$older","time":42,"type":"m.text","body":"fixture"});
+ let (rows,_)=merge(vec![locked.clone()],vec![readable.clone()],false);
+ let (rows,_)=merge(rows,vec![locked],false);
+ assert_eq!(visible(&rows),vec![readable]);
+ let (rows,_)=merge(rows,vec![json!({"id":"$older","time":42,"removed":true})],false);
+ assert!(visible(&rows).is_empty());
+}
+
 #[test]fn callback_checks(){
  let normalized=callback("com.github.khonager.trace:/login?code=c&state=s%2Bt&iss=https%3A%2F%2Faccount.matrix.org%2F#","s+t").unwrap();
  assert!(normalized.fragment().is_none());
@@ -570,8 +615,23 @@ fn sdk_pkce(){
  let control=mode.clone();
  use std::sync::atomic::Ordering::SeqCst;
  let base=origin.clone();
+ let mut echo=None;
  std::thread::spawn(move||for stream in listener.incoming(){
- let mut s=stream.unwrap();let mut b=[0;8192];let n=s.read(&mut b).unwrap_or_default();
+ let mut s=stream.unwrap();
+ // A loopback POST or encrypted PUT may split the body across multiple reads.
+ let mut b=[0;65536];
+ let mut n=0;
+ while n<b.len(){
+ let read=s.read(&mut b[n..]).unwrap_or_default();
+ if read==0{break}
+ n+=read;
+ let Some(end)=b[..n].windows(4).position(|w|w==b"\r\n\r\n") else{continue};
+ let headers=String::from_utf8_lossy(&b[..end]);
+ let len=headers.lines().filter_map(|line|line.split_once(':'))
+ .find(|(k,_)|k.eq_ignore_ascii_case("content-length"))
+ .and_then(|(_,v)|v.trim().parse::<usize>().ok()).unwrap_or_default();
+ if n-end-4>=len{break}
+ }
  let request=String::from_utf8_lossy(&b[..n]);
  let mut status=200;
  let data=if request.starts_with("GET /_matrix/client/v3/sync?"){
@@ -593,13 +653,30 @@ fn sdk_pkce(){
  3=>{status=401;json!({"errcode":"M_UNKNOWN_TOKEN","error":"revoked"})},
  _=>{mode.store(0,SeqCst);continue}
  }
+ }else if request.starts_with("PUT ")&&request.contains("/send/m.room.encrypted/"){
+ let content:Value=serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+ assert_eq!(content["algorithm"],"m.megolm.v1.aes-sha2");
+ assert!(content["ciphertext"].is_string()&&!request.contains("fixture round trip"));
+ echo=Some(json!({"event_id":"$echo","type":"m.room.encrypted","sender":"@demo:localhost","origin_server_ts":123,"content":content}));
+ json!({"event_id":"$echo"})
+ }else if request.contains("/members"){
+ json!({"chunk":[{"type":"m.room.member","state_key":"@demo:localhost","sender":"@demo:localhost","origin_server_ts":42,"event_id":"$member","content":{"membership":"join"}}]})
+ }else if request.contains("/keys/query"){
+ json!({"device_keys":{},"failures":{}})
+ }else if request.contains("/keys/upload"){
+ json!({"one_time_key_counts":{"signed_curve25519":50}})
+ }else if request.contains("/messages?"){
+ if let Some(event)=echo.take(){json!({"start":"echo","chunk":[event]})}
+ else if mode.load(SeqCst)==8{status=403;json!({"errcode":"M_FORBIDDEN","error":"denied"})}
+ else{json!({"start":"page","chunk":[]})}
  }else if request.starts_with("POST /token "){
  if request.contains("grant_type=refresh_token")&&request.contains("refresh_token=renew2")&&mode.load(SeqCst)==7{json!({"access_token":"access3","refresh_token":"renew3","token_type":"Bearer","expires_in":3600})}
  else if request.contains("grant_type=refresh_token")&&mode.load(SeqCst)==6{status=400;json!({"error":"invalid_grant"})}
  else if request.contains("grant_type=refresh_token")&&mode.load(SeqCst)==5{status=503;json!({"error":"temporarily_unavailable"})}
  else if request.contains("grant_type=refresh_token")&&request.contains("refresh_token=renew1"){json!({"access_token":"access2","refresh_token":"renew2","token_type":"Bearer","expires_in":3600})}
  else if request.contains("code_verifier="){json!({"access_token":"access1","refresh_token":"renew1","token_type":"Bearer","expires_in":3600})}else{json!({})}
- }else if request.contains("/whoami"){json!({"user_id":"@demo:localhost","device_id":"SYNTH"})}
+ }else if request.contains("/whoami")&&mode.load(SeqCst)==9{status=503;json!({"errcode":"M_UNKNOWN","error":"unavailable"})}
+ else if request.contains("/whoami"){json!({"user_id":"@demo:localhost","device_id":"SYNTH"})}
  else if request.contains("versions"){json!({"versions":["v1.15"]})}else if !request.contains("auth_metadata"){json!({})}else{json!({"issuer":"https://example.org/","authorization_endpoint":"https://example.org/auth","token_endpoint":format!("{base}/token"),"revocation_endpoint":"https://example.org/revoke","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"]})}.to_string();
  let _=write!(s,"HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data);
  });
@@ -655,11 +732,73 @@ fn sdk_pkce(){
  control.store(2,SeqCst);
  assert_eq!(handle(&mut slot,req.clone()).await.unwrap().as_array().unwrap().len(),120);
  assert!(handle(&mut slot,json!({"op":"select","room":"!room0:localhost"})).await.is_ok());
+ let s=slot.as_ref().unwrap();
+ let r=s.room.as_ref().unwrap();
+ let cached=json!({"op":"cached","room":"!room0:localhost"});
+ let other=json!({"op":"cached","room":"!room1:localhost"});
+ control.store(8,SeqCst);
+ assert!(history(&s.client,r).await.is_err());
+ assert_eq!(STAGE.with(|s|s.get()),"room-access");
+ assert!(handle(&mut slot,cached.clone()).await.is_err());
+ assert!(handle(&mut slot,other).await.is_ok());
  control.store(0,SeqCst);
+ let s=slot.as_ref().unwrap();
+ history(&s.client,s.room.as_ref().unwrap()).await.unwrap();
+ assert!(handle(&mut slot,cached).await.is_ok());
  assert!(handle(&mut slot,json!({"op":"media","room":"!room0:localhost"})).await.is_err());
  assert_eq!(STAGE.with(|s|s.get()),"locked");
  control.store(3,SeqCst);
  assert!(handle(&mut slot,req).await.is_err());
  assert_eq!(STAGE.with(|s|s.get()),"sync-auth");
+ control.store(0,SeqCst);
+ repeated_resume(&origin,&dir,&control).await;
+ std::fs::remove_dir_all(dir).unwrap();
  });
+}
+
+#[cfg(test)]
+async fn repeated_resume(origin:&str,root:&std::path::Path,control:&std::sync::atomic::AtomicUsize){
+ use std::sync::atomic::Ordering::SeqCst;
+ let dir=root.join("trace-rust-v3");
+ let db="synthetic store passphrase for repeated resume testing";
+ let key=[4u8;32];
+ let cipher=XChaCha20Poly1305::new((&key).into());
+ let c=Client::builder().homeserver_url(origin).sqlite_store(&dir,Some(db)).build().await.unwrap();
+ let session:MatrixSession=serde_json::from_value(json!({
+ "user_id":"@demo:localhost","device_id":"SYNTH","access_token":"synthetic"
+ })).unwrap();
+ c.restore_session(session).await.unwrap();
+ let identity=c.encryption().ed25519_key().await.unwrap();
+ persist(&c,origin,&dir,&cipher,&identity).unwrap();
+ drop(c);
+ let mut slot=None;
+ let resume=json!({"op":"resume","root":root,"vault":key,"db":db});
+ handle(&mut slot,resume.clone()).await.unwrap();
+ control.store(2,SeqCst);
+ handle(&mut slot,json!({"op":"rooms"})).await.unwrap();
+ let s=slot.as_ref().unwrap();
+ let room=s.client.joined_rooms().into_iter().next().unwrap();
+ let cached=json!({"op":"cached","room":room.room_id()});
+ let row=json!({"id":"$test","sender":"@demo:localhost","type":"m.text","body":"fixture","time":42});
+ save_room(&s.client,&room,&cipher,vec![row.clone()]).await.unwrap();
+ drop(room);
+ // A second Flutter engine can resume while the native slot is still occupied.
+ control.store(9,SeqCst);
+ handle(&mut slot,resume.clone()).await.unwrap();
+ let local=handle(&mut slot,json!({"op":"local"})).await.unwrap();
+ assert_eq!(local[1],true);
+ assert_eq!(handle(&mut slot,cached.clone()).await.unwrap()[0][0],row);
+ let s=slot.as_ref().unwrap();
+ assert!(s.room.is_none());
+ assert_eq!(s.client.encryption().ed25519_key().await.unwrap(),identity);
+ control.store(0,SeqCst);
+ handle(&mut slot,json!({"op":"rooms"})).await.unwrap();
+ assert!(!slot.as_ref().unwrap().offline);
+ assert_eq!(handle(&mut slot,cached.clone()).await.unwrap()[0][0],row);
+ // A fresh device with no recovery secret can decrypt its own encrypted echo.
+ let send=json!({"op":"send","direct":true,"room":cached["room"],"body":"fixture round trip"});
+ assert_eq!(handle(&mut slot,send).await.unwrap(),"$echo");
+ let timeline=json!({"op":"timeline","direct":true,"room":cached["room"]});
+ let rows=handle(&mut slot,timeline).await.unwrap();
+ assert_eq!(rows[1]["body"],"fixture round trip");
 }

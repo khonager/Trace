@@ -42,6 +42,10 @@ jobs:
           fi
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib callback_checks
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib sdk_pkce
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --lib unavailable_history
+          # Move crate attribute to outer test crate for include! only.
+          sed -i '1d' src/lib.rs
+          sed -i '1i#![recursion_limit = "256"]' tests/history.rs
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -j4 --locked --test history --no-run
           export PATH="$RUNNER_TEMP/lab/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
           sed -i 's|../src/lib.rs|dev120.inc|' tests/history.rs
@@ -56,6 +60,7 @@ jobs:
           assert src.count('now(),&rows,limited')==1
           p.write_text(src.replace('now(),&rows,limited','now()-172800,&rows,limited').replace('if binding!=format!("timeline:', 'assert!(now()-_saved_at>=172800);if binding!=format!("timeline:'))
           PY
+          sed -i '1i#![recursion_limit = "256"]' src/lib.rs
           bash build.sh x86_64-linux-android
           sed -i "s/('arm64-v8a','AArch64'),//" verify.py
           python3 verify.py
@@ -112,4 +117,5 @@ jobs:
             /tmp/trace-third.png
             /tmp/trace-refresh.png
             /tmp/trace-retry.png
+            /tmp/trace-isolated.png
           retention-days: 3

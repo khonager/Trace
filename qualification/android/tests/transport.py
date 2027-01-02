@@ -37,6 +37,20 @@ def start(port, tls, password):
             data=self.rfile.read(size)
             path=self.path.partition('?')[0]
             from pathlib import Path
+            if path.endswith('/messages') and Path('/tmp/hold-denial').exists():
+                import time
+                Path('/tmp/denial-start').touch()
+                for _ in range(300):
+                    if not Path('/tmp/hold-denial').exists():break
+                    time.sleep(.1)
+                body=json.dumps({'errcode':'M_FORBIDDEN','error':'fixture'}).encode()
+                self.send_response(403)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                Path('/tmp/denial-finished').touch()
+                return
             expired=Path('/tmp/lab-expired')
             outage=Path('/tmp/lab-refresh-down')
             if expired.exists() and (path.endswith('/whoami') or (path.endswith('/refresh') and outage.exists())):

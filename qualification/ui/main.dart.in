@@ -90,7 +90,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   Future<void> copyDiagnostic() async {
     const screens={'startup','login','rooms','opening','chat','verify'};
     final screen=screens.contains(page)?page:'other';
-    final report=['Trace Android dev.121 ${DateTime.now().toUtc().toIso8601String()}',
+    final report=['Trace Android dev.122 ${DateTime.now().toUtc().toIso8601String()}',
       'screen=$screen offline=$offline busy=$busy error=${error.isNotEmpty}',...RustSandbox.failures].join('\n');
     await Clipboard.setData(ClipboardData(text:report));
     if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Diagnostic copied')));
@@ -321,7 +321,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  final recent=<String,({List<MatrixMessage> messages,PageStorageBucket bucket,Duration at})>{};
+  final recent=<String,({PageStorageBucket bucket,Duration at})>{};
   final clock=Stopwatch()..start();
   PageStorageBucket bucket=PageStorageBucket();
   int generation=0;
@@ -329,7 +329,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   void remember(){
     recent.remove(sdk.selected);
     if(rows.length>100 || rows.fold<int>(0,(n,m)=>n+m.body.length)>131072)return;
-    recent[sdk.selected]=(messages:rows,bucket:bucket,at:clock.elapsed);
+    recent[sdk.selected]=(bucket:bucket,at:clock.elapsed);
     while(recent.length>8){recent.remove(recent.keys.first);}
   }
 
@@ -344,9 +344,10 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     if(cached!=null)recent[id]=cached;
     setState((){
       title=room['name'];
-      rows=cached?.messages??[];
+      // Recheck local membership and history access before showing a warm room.
+      rows=[];
       bucket=cached?.bucket??PageStorageBucket();
-      page=cached==null?'opening':'chat';
+      page='opening';
       checking=true;limited=false;
       error='';
     });
@@ -357,7 +358,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     try{
       final (local,trimmed)=await sdk.cached();
       if(!mounted||ticket!=generation)return;
-      if(local.isNotEmpty||offline||page=='chat'){
+      if(local.isNotEmpty||offline){
         setState((){rows=local;limited=trimmed;page='chat';checking=!offline;});
       }
     }catch(_){
@@ -414,7 +415,15 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if(!mounted)return;
       final reason=e is SignInFailure?e.stage:'';
       if(e is SignInFailure && denied(reason)){setState(()=>block(e));}
-      else if(!temporary(reason)){
+      else if(reason=='room-access'){
+        recent.remove(id);
+        if(ticket==generation && id==sdk.selected && e is SignInFailure){
+          back();
+          setState((){error=e.label;});
+        }
+      }else if(ticket!=generation||id!=sdk.selected||busy){
+        return;
+      }else if(!temporary(reason)){
         setState((){
           purge();
           error=e is SignInFailure?e.label:'Cannot confirm room access. Refresh chats.';
@@ -422,6 +431,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       }else if(ticket==generation&&!busy){
         setState((){
           checking=false;
+          if(page=='opening')page='chat';
           offline=true;failures++;
         });
       }
@@ -445,7 +455,11 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       await sdk.send(body);
     } catch (e) {
       if(e is SignInFailure && denied(e.stage)){block(e);return;}
-      if(e is SignInFailure && const {'sync-auth','sync-scope','room-access','sync-crypto','locked'}.contains(e.stage)){
+      if(e is SignInFailure && e.stage=='room-access'){
+        recent.remove(sdk.selected);
+        rows=[];draft.clear();checking=false;page='rooms';error=e.label;return;
+      }
+      if(e is SignInFailure && const {'sync-crypto','locked'}.contains(e.stage)){
         purge();error=e.label;return;
       }
       error = 'Send unconfirmed. Check the chat before retrying.';
