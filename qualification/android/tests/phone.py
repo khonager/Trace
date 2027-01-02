@@ -28,7 +28,7 @@ def find(label=None, index=None, timeout=55):
             continue
         nodes = [n for n in tree.iter('node') if n.get('package') == app]
         if label in ('Verify device','Try again','Recovery incomplete. Check your recovery key and connection.'):
-            assert not any(v in ('outbound','inbound','HistoryLab','freshpeer','freshandroid') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
+            assert not any(v in ('outbound','inbound','HistoryLab','freshpeer','freshandroid','whileaway','grocery19','You: bringumbrella') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
         fields = [n for n in nodes if n.get('class') == 'android.widget.EditText']
         if index is not None:
             if len(fields) > index:
@@ -118,6 +118,11 @@ def exercise(password,root):
     find('bringumbrella')
     time.sleep(3)
     back()
+    find('You: bringumbrella',timeout=20)
+    find('whileaway',timeout=15)
+    find('grocery19',timeout=15)
+    capture('preview')
+    print('LAB authorized local previews in three rooms, including own message',flush=True)
     shell('input','keyevent','KEYCODE_WAKEUP')
     sp.check_call(['adb','reverse','--remove','tcp:18443'])
     try:
@@ -127,6 +132,11 @@ def exercise(password,root):
         shell('am','force-stop',app)
         start()
         find('Offline · Reconnecting…',timeout=20)
+        find('You: bringumbrella',timeout=20)
+        find('whileaway',timeout=15)
+        find('grocery19',timeout=15)
+        capture('preview-offline')
+        print('LAB cold offline previews passed',flush=True)
         tap(find('HistoryLab'))
         find('freshandroid',timeout=14)
         find('freshpeer')
@@ -242,6 +252,13 @@ def exercise(password,root):
     find('bringumbrella',timeout=10)
     capture('isolated')
     back()
+    find('You: bringumbrella',timeout=18)
+    time.sleep(1)
+    find('HistoryLab')
+    screen=shell('cat','/data/local/tmp/lab.xml')
+    assert b'whileaway' not in screen and b'freshpeer' not in screen
+    capture('preview-denied')
+    print('LAB denied preview hidden while other room remains readable',flush=True)
     tap(find('HistoryLab'))
     find('freshpeer')
     print('LAB delayed room 403 retained current chat, denied room reopened after authorization',flush=True)
@@ -295,6 +312,9 @@ def revoked(password):
     capture('light')
     tap(find('Back'))
     find('Refresh chats')
+    find('receivedagain',timeout=15)
+    screen=shell('cat','/data/local/tmp/lab.xml')
+    assert b'whileaway' not in screen and b'bringumbrella' not in screen
     capture('list')
     tap(find('Search chats'))
     fill(0,'History')

@@ -6,7 +6,7 @@ jobs:
   android-login:
     if: github.ref == 'refs/heads/qa/restore-dev114'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     permissions:
       contents: read
     steps:
@@ -106,20 +106,12 @@ jobs:
           script: |
             bash qualification/android/tests/run.sh
 
-      - name: Inspect synthetic room screens
-        if: always()
-        run: |
-          for name in light night list warm; do
-            test -f "/tmp/trace-$name.png" || continue
-            echo "BEGIN-$name"
-            /usr/bin/convert "/tmp/trace-$name.png" -resize 320x -quality 78 jpeg:- | base64
-            echo "END-$name"
-          done
       - uses: actions/upload-artifact@v4
         if: success()
         with:
           name: synthetic-navigation
           path: |
+            /tmp/trace-preview*.png
             /tmp/trace-list.png
             /tmp/trace-night.png
             /tmp/trace-light.png

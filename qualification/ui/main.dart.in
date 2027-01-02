@@ -131,7 +131,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   Future<void> copyDiagnostic() async {
     const screens={'startup','login','rooms','opening','chat','verify'};
     final screen=screens.contains(page)?page:'other';
-    final report=['Trace Android dev.123 ${DateTime.now().toUtc().toIso8601String()}',
+    final report=['Trace Android dev.124 ${DateTime.now().toUtc().toIso8601String()}',
       'screen=$screen offline=$offline busy=$busy error=${error.isNotEmpty}',...RustSandbox.failures].join('\n');
     await Clipboard.setData(ClipboardData(text:report));
     if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Diagnostic copied')));
@@ -461,6 +461,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       if(e is SignInFailure && denied(reason)){setState(()=>block(e));}
       else if(reason=='room-access'){
         recent.remove(id);
+        // A denied read may finish after navigation back to the chat list.
+        if(page=='rooms')setState((){accessRevision++;});
         if(ticket==generation && id==sdk.selected && e is SignInFailure){
           back();
           setState((){error=e.label;});
@@ -554,6 +556,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
 
   bool searching=false;
   String query='';
+  int accessRevision=0;
+  final previewReads=PreviewReads();
   Widget roomList(){
     final matches=query.isEmpty?rooms:rooms.where((r)=>roomLabel(r).toLowerCase().contains(query)).toList();
     return Column(children:[
@@ -564,7 +568,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       Expanded(child:matches.isEmpty?Center(child:Text(rooms.isNotEmpty?'No matching chats':busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
         ListView.builder(key:PageStorageKey(searching?'matches':'rooms'),padding:const EdgeInsets.all(10),itemCount:matches.length,itemBuilder:(context,i){
           final r=matches[i];
-          return traceRoomRow(r['id'],roomLabel(r),()=>enter(r));
+          return LocalRoomRow(key:ValueKey((sdk,r,accessRevision)),id:r['id'],label:roomLabel(r),
+            reads:previewReads,load:sdk.preview,open:()=>enter(r));
         })),
     ]);
   }
@@ -732,4 +737,59 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       ),
     ),
   ));
+}
+// Serialize local reads. Scrolled-away rows never start another read and no
+// message text is stored in preferences or shared across sessions.
+class PreviewReads {
+  Future<void> tail=Future.value();
+  Future<void> enqueue(Future<void> Function() task)=>tail=tail.then((_)=>task());
+}
+
+class LocalRoomRow extends StatefulWidget {
+  const LocalRoomRow({required super.key,required this.id,required this.label,
+    required this.reads,required this.load,required this.open});
+  final String id,label;
+  final PreviewReads reads;
+  final Future<MatrixMessage?> Function(String) load;
+  final VoidCallback open;
+  @override
+  State<LocalRoomRow> createState()=>_LocalRoomRowState();
+}
+
+class _LocalRoomRowState extends State<LocalRoomRow> {
+  String line='';
+  DateTime? at;
+  @override
+  void initState(){
+    super.initState();
+    unawaited(widget.reads.enqueue(()async{
+      if(!mounted)return;
+      try{
+        final m=await widget.load(widget.id);
+        if(!mounted||m==null)return;
+        final value=m.isUndecryptable?'Message unavailable':switch(m.kind){
+          MatrixMessageKind.text=>m.body.replaceAll(RegExp(r'\s+'),' ').trim().characters.take(90).join(),
+          MatrixMessageKind.audio=>'Audio',
+          MatrixMessageKind.image=>'Photo',
+          MatrixMessageKind.video=>'Video',
+          _=>'File',
+        };
+        setState((){
+          line=m.sentByMe&&!m.isUndecryptable?'You: $value':value;
+          at=m.timestamp.toLocal();
+        });
+      }catch(_){
+        // A local read failure must never reveal a stale preview or block opening.
+      }
+    }));
+  }
+
+  @override
+  Widget build(BuildContext context){
+    final t=at;
+    final local=MaterialLocalizations.of(context);
+    final time=t==null?'':DateUtils.isSameDay(t,DateTime.now())
+      ?local.formatTimeOfDay(TimeOfDay.fromDateTime(t)):local.formatShortMonthDay(t);
+    return traceRoomRow(widget.id,widget.label,widget.open,preview:line,time:time);
+  }
 }
