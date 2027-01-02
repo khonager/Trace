@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -131,7 +132,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   Future<void> copyDiagnostic() async {
     const screens={'startup','login','rooms','opening','chat','verify'};
     final screen=screens.contains(page)?page:'other';
-    final report=['Trace Android dev.124 ${DateTime.now().toUtc().toIso8601String()}',
+    final report=['Trace Android dev.125 ${DateTime.now().toUtc().toIso8601String()}',
       'screen=$screen offline=$offline busy=$busy error=${error.isNotEmpty}',...RustSandbox.failures].join('\n');
     await Clipboard.setData(ClipboardData(text:report));
     if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Diagnostic copied')));
@@ -330,6 +331,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     try{
       final updated=await sdk.rooms();
       if(!mounted)return;
+      sdk.avatarRevision++;
       rooms=updated;
       recent.removeWhere((id,_)=>!rooms.any((r)=>r["id"]==id));
       if(ticket==generation)setState((){offline=false;failures=0;error='';});
@@ -462,7 +464,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       else if(reason=='room-access'){
         recent.remove(id);
         // A denied read may finish after navigation back to the chat list.
-        if(page=='rooms')setState((){accessRevision++;});
+        if(page=='rooms')setState((){sdk.avatarRevision++;accessRevision++;});
         if(ticket==generation && id==sdk.selected && e is SignInFailure){
           back();
           setState((){error=e.label;});
@@ -569,7 +571,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
         ListView.builder(key:PageStorageKey(searching?'matches':'rooms'),padding:const EdgeInsets.all(10),itemCount:matches.length,itemBuilder:(context,i){
           final r=matches[i];
           return LocalRoomRow(key:ValueKey((sdk,r,accessRevision)),id:r['id'],label:roomLabel(r),
-            reads:previewReads,load:sdk.preview,open:()=>enter(r));
+            client:sdk,online:!offline,reads:previewReads,load:sdk.preview,open:()=>enter(r));
         })),
     ]);
   }
@@ -577,7 +579,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   void settings(){
     showModalBottomSheet<void>(context:context,useSafeArea:true,showDragHandle:true,
       builder:(context)=>SafeArea(child:ListView(shrinkWrap:true,children:[
-        ListTile(title:const Text('Signed in as'),subtitle:SelectableText(sdk.me)),
+        ListTile(leading:_Portrait(key:ObjectKey(sdk),client:sdk,room:null,online:!offline,render:(bytes)=>traceAvatar(sdk.me,photo:bytes)),title:const Text('Signed in as'),subtitle:SelectableText(sdk.me)),
         const ListTile(title:Text('Appearance')),
         ListenableBuilder(listenable:appearance,builder:(_,_)=>Column(children:[
           for(final mode in ThemeMode.values)
@@ -626,7 +628,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     onPopInvokedWithResult:(didPop,_) {if(!didPop) back();},
     child:Scaffold(
     appBar: AppBar(
-      title: inside?Row(children:[traceAvatar(title),const SizedBox(width:10),Expanded(child:Text(title,overflow:TextOverflow.ellipsis))]):Text(page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
+      title: inside?Row(children:[_Portrait(key:ValueKey((sdk,sdk.selected,offline,accessRevision)),client:sdk,room:sdk.selected,online:!offline,render:(bytes)=>traceAvatar(title,photo:bytes)),const SizedBox(width:10),Expanded(child:Text(title,overflow:TextOverflow.ellipsis))]):Text(page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
       leading:inside?BackButton(onPressed:back):null,
       actions:[
         IconButton(tooltip:'Copy diagnostic',icon:const Icon(Icons.copy_outlined),onPressed:copyDiagnostic),
@@ -747,8 +749,10 @@ class PreviewReads {
 
 class LocalRoomRow extends StatefulWidget {
   const LocalRoomRow({required super.key,required this.id,required this.label,
-    required this.reads,required this.load,required this.open});
+    this.client,this.online=false,required this.reads,required this.load,required this.open});
   final String id,label;
+  final RustSandbox? client;
+  final bool online;
   final PreviewReads reads;
   final Future<MatrixMessage?> Function(String) load;
   final VoidCallback open;
@@ -790,6 +794,53 @@ class _LocalRoomRowState extends State<LocalRoomRow> {
     final local=MaterialLocalizations.of(context);
     final time=t==null?'':DateUtils.isSameDay(t,DateTime.now())
       ?local.formatTimeOfDay(TimeOfDay.fromDateTime(t)):local.formatShortMonthDay(t);
-    return traceRoomRow(widget.id,widget.label,widget.open,preview:line,time:time);
+    Widget render(Uint8List? photo)=>traceRoomRow(widget.id,widget.label,widget.open,preview:line,time:time,photo:photo);
+    final client=widget.client;
+    return client==null?render(null):_Portrait(key:ValueKey((client,widget.id,widget.online)),client:client,room:widget.id,online:widget.online,render:render);
   }
+}
+
+class _Portrait extends StatefulWidget {
+  const _Portrait({required super.key,required this.client,required this.room,required this.online,required this.render});
+  final RustSandbox client;
+  final String? room;
+  final bool online;
+  final Widget Function(Uint8List?) render;
+  @override
+  State<_Portrait> createState()=>_PortraitState();
+}
+class _PortraitState extends State<_Portrait>{
+  Uint8List? photo;
+  @override
+  void initState(){
+    super.initState();
+    unawaited(loadPhoto());
+  }
+  Future<void> loadPhoto()async{
+    try{
+      final data=await widget.client.avatar(widget.room,widget.online);
+      if(!mounted||data==null||data.length<12||data.length>131072)return;
+      if(data[0]!=137&&data[0]!=255&&data[0]!=82)return;
+      final buffer=await ui.ImmutableBuffer.fromUint8List(data);
+      try{
+        final image=await ui.ImageDescriptor.encoded(buffer);
+        try{
+          if(!mounted||image.width>512||image.height>512)return;
+          final codec=await image.instantiateCodec();
+          try{
+            if(codec.frameCount!=1||!mounted)return;
+            setState((){photo=data;});
+          }finally{codec.dispose();}
+        }finally{image.dispose();}
+      }finally{buffer.dispose();}
+    }catch(_){/* A missing or unusable thumbnail leaves the initials. */}
+  }
+  @override
+  void dispose(){
+    final data=photo;
+    if(data!=null)unawaited(MemoryImage(data).evict());
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context)=>widget.render(photo);
 }

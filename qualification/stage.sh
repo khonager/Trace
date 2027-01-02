@@ -57,16 +57,16 @@ String _traceInitials(String label) {
   return letters.isEmpty?'?':letters;
 }
 
-Widget traceAvatar(String label) => ExcludeSemantics(child:_InitialsAvatar(
-  initials:_traceInitials(label),diameter:36));
+Widget traceAvatar(String label,{Uint8List? photo}) => ExcludeSemantics(child:_InitialsAvatar(
+  mediaUri:photo==null?null:Uri(scheme:"trace",path:"avatar"),onLoadMediaThumbnail:(_)async=>photo!,initials:_traceInitials(label),diameter:36));
 
-Widget traceRoomRow(String id,String name,VoidCallback open,{String preview="",String time=""}) {
+Widget traceRoomRow(String id,String name,VoidCallback open,{String preview="",String time="",Uint8List? photo}) {
  final label=name.trim().isEmpty?'Encrypted chat':name.trim();
  return SizedBox(height:_conversationRowHeight,child:_ConversationRow(
    conversation:_Conversation(id:id,name:label,initials:_traceInitials(label),
-     preview:preview,time:time,unreadCount:0,messages:[]),
+     profileMediaUri:photo==null?null:Uri(scheme:"trace",path:"avatar"),preview:preview,time:time,unreadCount:0,messages:[]),
    selected:false,avatarVisible:true,onTap:open,
-   onLoadMediaThumbnail: (_) async => throw StateError('No thumbnail')));
+   onLoadMediaThumbnail: (_) async => photo!));
 }
 DART
 

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,21 @@ import 'package:trace/core/matrix/matrix_client_port.dart';
 import 'package:trace/features/chat/presentation/chats_page.dart' show traceAvatar,traceRoomRow;
 
 void main(){
+  testWidgets('List and header display only the current portrait',(tester)async{
+    final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVQYV2NgAAIAAAUAAarVyFEAAAAASUVORK5CYII=');
+    Future<void> show(bool present)async{
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:Column(children:[
+        traceRoomRow('local','Sun House',(){},photo:present?png:null),
+        traceAvatar('Sun House',photo:present?png:null),
+      ]))));
+      await tester.pumpAndSettle();
+    }
+    await show(true);
+    expect(find.byType(Image),findsNWidgets(2));
+    await show(false);
+    expect(find.byType(Image),findsNothing);
+    expect(find.text('SH'),findsNWidgets(2));
+  });
   testWidgets('Header and list preserve the same local avatar graphemes',(tester)async{
     for(final entry in {
       '  River   House Club ':'RH',
