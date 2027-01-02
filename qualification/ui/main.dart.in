@@ -87,8 +87,17 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     run(start);
   }
 
+  Future<void> copyDiagnostic() async {
+    const screens={'startup','login','rooms','opening','chat','verify'};
+    final screen=screens.contains(page)?page:'other';
+    final report=['Trace Android dev.121 ${DateTime.now().toUtc().toIso8601String()}',
+      'screen=$screen offline=$offline busy=$busy error=${error.isNotEmpty}',...RustSandbox.failures].join('\n');
+    await Clipboard.setData(ClipboardData(text:report));
+    if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Diagnostic copied')));
+  }
+
   Future<void> start() async {
-    original=null;
+    original=null;diagnostic="";
     await configure(await traceSecureStorage.read(key:pointer)??'');
     if (await File('${sdk.root}/trace-rust-v3/auth.v1').exists()) {
       reportProgress('Opening Trace…');
@@ -268,7 +277,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     purge();
     offline=false;
     page='startup';
-    if(failure.stage=='sync-auth')diagnostic=failure.detail;
+    diagnostic=failure.stage=='sync-auth'?failure.detail:'';
     error=failure.label;
   }
 
@@ -516,6 +525,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       title: Text(inside?title:page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
       leading:inside?BackButton(onPressed:back):null,
       actions:[
+        IconButton(tooltip:'Copy diagnostic',icon:const Icon(Icons.copy_outlined),onPressed:copyDiagnostic),
         if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:refreshRooms),
         if(page=='chat'&&checking)const Center(child:Text('Updating…')),
         if(page=='chat')IconButton(tooltip:'Optional history recovery',icon:const Icon(Icons.key_outlined),onPressed:busy?null:(){
@@ -561,7 +571,6 @@ class _Home extends State<Home> with WidgetsBindingObserver {
                     if(page=='startup'&&!busy&&diagnostic.isNotEmpty)...[
                       const Text('Sign in with the same account to start a new device session. Previous data stays on this phone. Some earlier messages may remain locked.'),
                       action('Sign in again',reconnect),
-                      TextButton(onPressed:()=>Clipboard.setData(ClipboardData(text:'Trace Android session: $diagnostic')),child:Text('Copy diagnostic · $diagnostic')),
                     ],
                     if (page == 'startup' && !busy)
                       action('Try again', start),

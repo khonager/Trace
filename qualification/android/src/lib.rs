@@ -50,7 +50,7 @@ use matrix_sdk::{authentication::matrix::MatrixSession,Client,Room,config::SyncS
 use serde_json::{Value,json};
 use std::{ffi::{c_char,CStr,CString},sync::{Mutex,OnceLock},time::Duration};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
-struct Session { client:Client,room:Option<Room>,offline:bool,cipher:XChaCha20Poly1305 }
+struct Session { root:std::path::PathBuf,client:Client,room:Option<Room>,offline:bool,cipher:XChaCha20Poly1305 }
 const DENIED:&[u8]=b"trace.session.denied";
 const LAST:&[u8]=b"trace.last-room.v1";
 fn transient(reason:&str)->bool{matches!(reason,"sync-network"|"sync-timeout"|"sync-server"|"sync-rate")}
@@ -252,7 +252,9 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let op=req["op"].as_str().ok_or("operation")?;
  if op=="cancel"{PENDING.lock().unwrap().take();return Ok(json!(true))}
  if op=="close"{PENDING.lock().unwrap().take();slot.take();return Ok(json!(true))}
- if matches!(op,"binding"|"open"|"resume"|"begin"|"finish") && slot.is_none(){
+ if matches!(op,"binding"|"open"|"resume"|"begin"|"finish"){
+ stage("storage");
+ if slot.is_some() && op!="resume"{return Err("active".into())}
  stage("storage");let root=std::path::PathBuf::from(req["root"].as_str().ok_or("storage")?);
  if !root.is_absolute(){return Err("storage".into())}
  let dir=root.join("trace-rust-v3");
@@ -275,6 +277,18 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }else{AuthSession::Matrix(serde_json::from_value::<MatrixSession>(raw)?)};
  stage("identity");
  if sess.meta().user_id.as_str()!=account{return Err("identity".into())}
+ if let Some(active)=slot.as_ref(){
+ stage("profile");
+ if active.root!=root || active.client.user_id()!=Some(sess.meta().user_id.as_ref())
+ || active.client.device_id()!=Some(sess.meta().device_id.as_ref())
+ || active.client.homeserver()!=Url::parse(&origin)?
+ || active.client.encryption().ed25519_key().await.as_ref()!=Some(&identity)
+ || active.cipher.decrypt(&XNonce::from(nonce),&bytes[24..]).is_err(){
+ return Err("profile".into())
+ }
+ // Reopen the same authenticated store using the normal database, owner and denial gates.
+ slot.take();
+ }
  if op=="binding"{return Ok(json!([origin,account]))}
  (origin,Some((sess,identity)))
  }else{
@@ -342,10 +356,10 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  if op!="resume" && c.session_tokens().is_some_and(|t|t.refresh_token.is_some()){stage("save");install(&c,server.clone(),dir.clone(),cipher.clone(),identity.clone())?;}
  let id=c.user_id().ok_or("identity")?.to_string();
- *slot=Some(Session{client:c,room:None,offline,cipher});
+ *slot=Some(Session{root,client:c,room:None,offline,cipher});
  return Ok(json!(id))
  }
- let Session{client:c,room,offline,cipher}=slot.as_mut().ok_or("closed")?;
+ let Session{client:c,room,offline,cipher,..}=slot.as_mut().ok_or("closed")?;
  if op=="local"{
  let mut list=vec![];
  for r in c.joined_rooms(){
@@ -494,7 +508,7 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  let opening=matches!(request["op"].as_str(),Some("open"|"finish"|"resume"));
  if request["op"]=="cached"{
  let Some(reader)=READER.lock().map_err(|_|"lock")?.clone() else{return Ok(json!({"failure":"room-access"}))};
- let mut view=Some(Session{client:reader.0.clone(),room:None,offline:true,cipher:reader.1.clone()});
+ let mut view=Some(Session{root:Default::default(),client:reader.0.clone(),room:None,offline:true,cipher:reader.1.clone()});
  let answer=RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
  tokio::time::timeout(Duration::from_secs(3),handle(&mut view,request)).await
  });
@@ -505,7 +519,9 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  }
  let closing=request["op"]=="close";
  let mut slot=SESSION.lock().map_err(|_|"lock")?;
- if closing{READER.lock().map_err(|_|"lock")?.take();}
+ let had_slot=slot.is_some();
+ let had_reader=READER.lock().map_err(|_|"lock")?.is_some();
+ if closing||opening{READER.lock().map_err(|_|"lock")?.take();}
  let auth=matches!(request["op"].as_str(),Some("begin"|"open"|"finish"|"resume"|"rooms"|"timeline"|"send"|"verify"|"restore"));
  RT.get_or_init(||tokio::runtime::Runtime::new().unwrap()).block_on(async{
  let result=if auth{match tokio::time::timeout(Duration::from_secs(60),handle(&mut slot,request)).await{Ok(r)=>r,Err(_)=>return Ok(json!({"failure":match STAGE.with(|s|s.get()){ "sync-init"=>"sync-init","sync"=>"sync-timeout","rooms"=>"rooms-timeout","exchange"=>"exchange-timeout","send-encrypted"=>"send-encrypted","sync-network"=>"sync-timeout",_=>"timeout" }}))}}else{handle(&mut slot,request).await};
@@ -518,7 +534,7 @@ pub unsafe extern "C" fn trace_call(p:*const c_char)->*mut c_char{
  READER.lock().map_err(|_|"lock")?.take();
  if let Some(session)=slot.take(){deny(&session.client).await?;}
  }
- Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get()),"detail":DETAIL.with(|v|v.get())})))
+ Ok(result.unwrap_or_else(|_|json!({"failure":STAGE.with(|s|s.get()),"detail":DETAIL.with(|v|v.get()),"active":had_slot,"reader":had_reader})))
  })
  }).ok().and_then(|v|v.ok())).ok().and_then(|t|t.join().ok()).flatten().unwrap_or(Value::Null);
  CString::new(output.to_string()).unwrap().into_raw()
@@ -629,7 +645,7 @@ fn sdk_pkce(){
  control.store(6,SeqCst);
  assert_eq!(refresh_failure(&next.refresh_access_token().await.unwrap_err()),"sync-auth");
  println!("LAB OAuth invalid grant rejected");
- let mut slot=Some(Session{client:next,room:None,offline:false,cipher});
+ let mut slot=Some(Session{root:Default::default(),client:next,room:None,offline:false,cipher});
  let req=json!({"op":"rooms"});
  control.store(4,SeqCst);
  assert_eq!(handle(&mut slot,req.clone()).await.unwrap().as_array().unwrap().len(),0);

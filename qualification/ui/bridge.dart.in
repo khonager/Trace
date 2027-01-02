@@ -17,9 +17,10 @@ abstract interface class SandboxBackend {
 }
 
 final class SignInFailure implements Exception {
-  SignInFailure(this.label,[this.stage="",this.detail=""]);
+  SignInFailure(this.label,[this.stage="",this.detail="",this.active=false,this.reader=false]);
   final String stage;
   final String label,detail;
+  final bool active,reader;
 }
 
 Object _invoke(String library, Map<String, Object> input) {
@@ -84,7 +85,7 @@ Object _invoke(String library, Map<String, Object> input) {
               'save': 'Could not save the encrypted session.',
               'timeout': 'Server timed out. Retry sign-in.',
             }[data['failure']] ??
-            'Native session unavailable.',data['failure'] as String? ?? '',data['detail'] as String? ?? '');
+            'Native session unavailable.',data['failure'] as String? ?? '',data['detail'] as String? ?? '',data['active']==true,data['reader']==true);
       }
       return data ?? (throw SignInFailure('Native client failed.'));
     } finally {
@@ -145,13 +146,27 @@ final class RustSandbox implements SandboxBackend {
   }
 
   final String library;
-  Future<Object> _run(Map<String, Object> request) {
+  static final failures=<String>[];
+  static int sequence=0;
+  Future<Object> _run(Map<String, Object> request) async {
     if(expected!=null && (request['op']=='finish'||request['op']=='open'))request['expected']=expected!;
     request['root'] = root;
     request['direct']=true;
     request.putIfAbsent('room', () => selected);
     final path = library;
-    return Isolate.run(() => _invoke(path, request));
+    try{
+      return await Isolate.run(() => _invoke(path, request));
+    }on SignInFailure catch(e){
+      const ops={'resume','binding','begin','open','finish','local','select','send','timeline','cached','rooms','restore','close','cancel'};
+      const stages={'storage','client','discovery','issuer','registration','authorize','password','return-session','return-expired','return-route','return-state','return-issuer','return-provider','return-code','exchange','exchange-timeout','sync-timeout','rooms-timeout','rooms','identity','sync-init','sync-auth','sync-scope','sync-rate','sync-network','sync-server','sync-response','recheck','sync-refresh','sync-http','sync-store','sync-crypto','sync-process','backup-check','backup-missing','verify','room-access','send-encrypted','locked','save','timeout','op','profile'};
+      const details={'api-401','no-refresh-token','oauth-invalid-grant','refresh-401','refresh-403','sdk-auth-required'};
+      final op=ops.contains(request['op'])?request['op']:'other';
+      final stage=stages.contains(e.stage)?e.stage:'unknown';
+      final detail=details.contains(e.detail)?e.detail:'none';
+      failures.add('${++sequence} ${DateTime.now().toUtc().toIso8601String()} $op $stage $detail session=${e.active} reader=${e.reader} selected=${selected.isNotEmpty}');
+      if(failures.length>5)failures.removeAt(0);
+      rethrow;
+    }
   }
 
   @override
