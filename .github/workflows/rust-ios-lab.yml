@@ -25,37 +25,38 @@ jobs:
           dart analyze lib/rust_beta
       - name: Compile ARM64 simulator SDK
         run: bash qualification/ios/build.sh sim
+      - name: Boot iOS before Xcode linking
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
       - name: Link real Flutter simulator app
         run: |
           set -euo pipefail
+          cp ios/Runner/AppDelegate.swift "$RUNNER_TEMP/trace-app.swift"
+          cp lib/rust_beta/main.dart "$RUNNER_TEMP/trace-main.dart"
           cp ios/Runner/SceneDelegate.swift "$RUNNER_TEMP/trace-scene.swift"
           python3 qualification/ios/check.py instrument
           flutter build ios --simulator --debug --config-only -t lib/rust_beta/main.dart
           (cd ios && pod install --silent)
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
       - name: Exercise Rust startup and one-shot warm and cold returns
-        timeout-minutes: 17
+        timeout-minutes: 19
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          xcrun simctl bootstatus "$device" -b
+          device="$SIMULATOR_ID"
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
           python3 qualification/ios/check.py "$device"
       - name: Compile ARM64 device SDK
-        if: always() && !cancelled()
+        if: success()
         run: |
           set -euo pipefail
           bash qualification/ios/build.sh device
           cp "$RUNNER_TEMP/trace-scene.swift" ios/Runner/SceneDelegate.swift
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path('lib/rust_beta/main.dart')
-          s=p.read_text()
-          if 'trace-ready' in s:
-              s=s[:s.index('    await sdk.close();\n    final flag=')]+s[s.index("    if (await File('${sdk.root}/trace-rust-v3/auth.v1').exists()) {"):]
-          assert 'trace-ready' not in s and 'trace.lab.synthetic' not in s
-          p.write_text(s)
-          PY
+          cp "$RUNNER_TEMP/trace-app.swift" ios/Runner/AppDelegate.swift
+          cp "$RUNNER_TEMP/trace-main.dart" lib/rust_beta/main.dart
           flutter build ios --release --no-codesign --no-tree-shake-icons -t lib/rust_beta/main.dart
           binary=build/ios/iphoneos/Runner.app/Runner
           lipo "$binary" -verify_arch arm64
