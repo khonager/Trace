@@ -2,6 +2,32 @@
 import sys, subprocess as sp, time
 from pathlib import Path
 main=Path('lib/rust_beta/main.dart')
+if sys.argv[1]=='sdk':
+    import provider,os
+    assets=Path(os.environ['TRACE_FIXTURE_DIR'])
+    assets.mkdir(mode=0o700)
+    provider.cert(assets)
+    p=Path('qualification/android/src/lib.rs')
+    code=p.read_text()
+    assert code.count('.homeserver_url(&server)')==1 and code.count('issuer=c.oauth().server_metadata().await?;')==1
+    code=code.replace('.homeserver_url(&server)', '''.homeserver_url(&server)
+        .add_root_certificates(vec![matrix_sdk::reqwest::Certificate::from_pem(
+          include_bytes!(concat!(env!("TRACE_FIXTURE_DIR"),"/root.pem")))?])''')
+    code=code.replace('issuer=c.oauth().server_metadata().await?;', '''issuer=c.oauth().server_metadata().await.map_err(|e|{
+        use matrix_sdk::{authentication::oauth::error::OAuthDiscoveryError as D,HttpError as H};
+        stage(match &e {
+          D::NotSupported=>"lab-unsupported",
+          D::Http(H::Reqwest(q)) if q.is_timeout()=>"lab-timeout",
+          D::Http(H::Reqwest(q)) if q.is_connect()=>"lab-connect",
+          D::Http(H::Reqwest(_))=>"lab-request",
+          D::Http(H::Api(_))=>"lab-response",
+          D::Http(H::IntoHttp(_))=>"lab-version",
+          D::Json(_)=>"lab-json", D::Validation(_)=>"lab-policy",D::Url(_)=>"lab-url",
+          _=>"lab-other"
+        });e
+    })?;''')
+    p.write_text(code)
+    sys.exit()
 if sys.argv[1]=='instrument':
     delegate=Path('ios/Runner/AppDelegate.swift')
     delegate.write_text(delegate.read_text().replace('    return super.application', '''    try? Data("ok".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("trace-native"))
@@ -13,6 +39,17 @@ if sys.argv[1]=='instrument':
     swift=swift.replace('    if !auth.start() {','''    let started = auth.start()
     try? Data("ok".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent(started ? "trace-started" : "trace-failed"))
     if !started {''')
+    swift=swift.replace('      if call.method == "cancel"', '''      if call.method == "probe" {
+        let u = URL(string:"https://127.0.0.1:18748/_matrix/client/v1/auth_metadata")!
+        var req = URLRequest(url:u)
+        req.timeoutInterval = 10
+        URLSession(configuration: .ephemeral).dataTask(with:req) { _, response, error in
+          let status = (response as? HTTPURLResponse)?.statusCode ?? (error as NSError?)?.code ?? 0
+          DispatchQueue.main.async { result(status) }
+        }.resume()
+        return
+      }
+      if call.method == "cancel"''')
     delegate.write_text(swift)
     bridge=main.with_name('bridge.dart')
     bridge.write_text(bridge.read_text().replace('https://matrix-client.matrix.org','https://127.0.0.1:18748'))
@@ -39,6 +76,10 @@ if sys.argv[1]=='instrument':
     final phase=int.parse(await File('${Directory.systemTemp.path}/scenario').readAsString());
     await configure((phase==0||phase==2?'a':'b')*32);
     try{
+      if(phase==0){
+        final status=await authReturn.invokeMethod<int>('probe');
+        await mark('http-$status');
+      }
       if(phase<2){
         await browser();
         await mark('authorized');
@@ -141,7 +182,7 @@ def wait(name,value):
             return
         time.sleep(.5)
     print('Synthetic stages',[(k,(tmp/('trace-'+k)).exists()) for k in stages],flush=True)
-    for code in ('storage','client','discovery','issuer','authorize','registration','exchange','return-session','return-state','return-issuer','save','sync-auth','sync-network','sync-timeout','room-access','send-encrypted','sync-store','sync-process','sync-response','identity','timeout'):
+    for code in ('lab-unsupported','lab-timeout','lab-connect','lab-request','lab-response','lab-version','lab-json','lab-policy','lab-url','lab-other','storage','client','discovery','issuer','authorize','registration','exchange','return-session','return-state','return-issuer','save','sync-auth','sync-network','sync-timeout','room-access','send-encrypted','sync-store','sync-process','sync-response','identity','timeout'):
         if (tmp/('trace-error-'+code)).exists():print('Rust stage',code,flush=True)
     raise RuntimeError('Missing '+name+' marker')
 import provider as lab
@@ -152,6 +193,7 @@ with tempfile.TemporaryDirectory() as work:
     srv=lab.boot(root)
     try:
         lab.seed()
+        root=Path(os.environ['TRACE_FIXTURE_DIR'])
         front=lab.serve(root)
         sim('keychain','add-root-cert',str(root/'root.pem'))
         for i in range(6):
@@ -163,7 +205,10 @@ with tempfile.TemporaryDirectory() as work:
                 wait('cache','ok')
                 lab.offline=False
                 (tmp/'online').touch()
-            wait('revoked' if i==5 else 'success','ok')
+            try:wait('revoked' if i==5 else 'success','ok')
+            finally:
+                if i==0:
+                    print('Apple URLSession probe', [n for n in range(-1300,600) if (tmp/('trace-http-'+str(n))).exists()],flush=True)
             print('Phase',i,snapshot(),flush=True)
             sim('terminate',app)
         assert lab.encrypted==2 and len(lab.sessions)==2

@@ -101,6 +101,7 @@ class Provider(BaseHTTPRequestHandler):
         path=url.path
         body=self.rfile.read(int(self.headers.get('Content-Length',0)))
         if path.endswith('/auth_metadata'):
+            print('Route', 'unstable' if '/unstable/' in path else 'stable',flush=True)
             print('Discovery',flush=True)
             return self.reply(200,dict(issuer=origin+'/',authorization_endpoint=origin+'/authorize',registration_endpoint=origin+'/register',token_endpoint=origin+'/token',revocation_endpoint=origin+'/revoke',response_types_supported=['code'],grant_types_supported=['authorization_code','refresh_token'],token_endpoint_auth_methods_supported=['none'],code_challenge_methods_supported=['S256']))
         if path=='/register':
@@ -142,12 +143,24 @@ class Provider(BaseHTTPRequestHandler):
         headers={k:v for k,v in self.headers.items() if k.lower() in ('authorization','content-type')}
         c.request(self.command,self.path,body,headers)
         r=c.getresponse()
-        self.reply(r.status,r.read())
+        data=r.read()
+        if path=='/_matrix/client/versions' and r.status==200:
+            info=json.loads(data)
+            info.setdefault('unstable_features',{})['org.matrix.msc2965']=True
+            print('Matrix versions reached',flush=True)
+            return self.reply(200,info)
+        if r.status>=400:print('Local Synapse HTTP',r.status,flush=True)
+        self.reply(r.status,data)
     do_GET=do_POST=do_PUT=do_DELETE=handle_api
 class Server(ThreadingHTTPServer):
+    def get_request(self):
+        try:return super().get_request()
+        except ssl.SSLError:
+            print('Fixture TLS handshake failed',flush=True)
+            raise
     def handle_error(self,*args):print('Fixture HTTP handler failed',sys.exc_info()[0].__name__,flush=True)
 def serve(root):
-    cert(root)
+    if not (root/'root.pem').exists():cert(root)
     server=Server(('127.0.0.1',18748),Provider)
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(root/'leaf.pem',root/'key')
@@ -166,6 +179,8 @@ if __name__=='__main__':
                 c.request(method,path,data)
                 return c.getresponse()
             assert request('GET','/_matrix/client/v3/auth_metadata').status==200
+            assert request('GET','/_matrix/client/unstable/org.matrix.msc2965/auth_metadata').status==200
+            assert json.loads(request('GET','/_matrix/client/versions').read())['unstable_features']['org.matrix.msc2965']
             cid=json.loads(request('POST','/register',json.dumps(dict(redirect_uris=[callback],token_endpoint_auth_method='none'))).read())['client_id']
             verifier=secrets.token_urlsafe(36)
             for correct in [False,True]:
