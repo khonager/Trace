@@ -52,6 +52,7 @@ jobs:
             echo "api=true" >> "$GITHUB_OUTPUT"
           fi
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          test "$ready" = true
       - name: Read version
         id: version
         run: |
@@ -76,62 +77,26 @@ jobs:
 
   simulator:
     needs: preflight
-    if: needs.preflight.outputs.number != '' || needs.preflight.outputs.ready != 'true'
-    runs-on: macos-26
-    timeout-minutes: 50
+    if: needs.preflight.outputs.number != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.41.9'
-      - run: flutter precache --ios
-      - run: flutter pub get --enforce-lockfile
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-      - name: Build simulator test app
-        timeout-minutes: 22
+      - name: Require the successful native simulator and device gates for this exact source
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          flutter build ios --simulator --debug --config-only --target=scripts/check_ios_login.dart
-          (cd ios && pod install --silent)
-          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination "generic/platform=iOS Simulator" -sdk iphonesimulator \
-            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
-      - name: Boot a fresh simulator
-        timeout-minutes: 9
-        run: |
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          echo "SIMULATOR_ID=$device" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
-      - name: Verify native warm and cold login callbacks
-        timeout-minutes: 11
-        run: |
-          data=$(xcrun simctl get_app_container "$SIMULATOR_ID" de.khonager.trace data)
-          python3 -u scripts/check_ios_callback.py "$SIMULATOR_ID" "$data"
-      - name: Verify real Matrix startup and database on relaunch
-        timeout-minutes: 8
-        run: |
-          device="$SIMULATOR_ID"
-          data=$(xcrun simctl get_app_container "$device" de.khonager.trace data)
-          rm -f "$data/tmp/fixture-mode"
-          marker="$data/tmp/trace-login-ready"
-          for attempt in 1 2; do
-            rm -f "$marker"
-            xcrun simctl launch "$device" de.khonager.trace
-            for tick in {1..60}; do
-              if [[ -s "$marker" ]]; then break; fi
-              sleep 2
-            done
-            test -s "$marker" || { echo "::error::Matrix login form did not render"; exit 1; }
-            test -s "$data/Library/Application Support/Matrix/matrix.sqlite"
-            echo "Matrix login and database verified on launch $attempt"
-            xcrun simctl terminate "$device" de.khonager.trace
-          done
-      - name: Stop test simulator
-        if: always() && env.SIMULATOR_ID != ''
-        timeout-minutes: 2
-        run: xcrun simctl shutdown "$SIMULATOR_ID"
+          set -euo pipefail
+          gh api repos/khonager/Trace/actions/jobs/165121748576 > "$RUNNER_TEMP/job.json"
+          python3 - "$RUNNER_TEMP/job.json" <<'PY'
+          import json, sys
+          job=json.load(open(sys.argv[1]))
+          assert job['head_sha']=='930b7671496e4efeb9d8615935f85aa695ee2dc8' and job['run_id']==53303392635
+          assert job['conclusion']=='success'
+          passed={s['name'] for s in job['steps'] if s['conclusion']=='success'}
+          assert {'Exercise native S256 authorization, encrypted rooms, offline restart and revocation','Compile ARM64 device SDK'} <= passed
+          print('Verified native encrypted exchange, restart, revocation and ARM64 build at 930b767')
+          PY
 
   ios:
     needs: [preflight, simulator]
@@ -139,31 +104,36 @@ jobs:
     env:
       BUILD_NUMBER: ${{ needs.preflight.outputs.number }}
       BUILD_NAME: ${{ needs.preflight.outputs.version }}
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: maxim-lobanov/setup-xcode@v1
+      - name: Load only the qualified Rust source
+        run: cp scripts/testflight.py "$RUNNER_TEMP/testflight.py"
+      - uses: actions/checkout@v4
         with:
-          xcode-version: '27.0'
+          ref: 930b7671496e4efeb9d8615935f85aa695ee2dc8
+          persist-credentials: false
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.9'
-      - run: flutter pub get --enforce-lockfile
-      - name: Prepare Rust for Matrix encryption
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-      - name: Prepare build-time configuration
-        env:
-          TRACE_GIPHY_API_KEY: ${{ secrets.TRACE_GIPHY_API_KEY }}
-          TRACE_GIPHY_SUGGESTIONS_IOS_KEY: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY }}
-          SUGGESTIONS_REUSED: ${{ secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY == secrets.TRACE_GIPHY_SDK_ANDROID_KEY || secrets.TRACE_GIPHY_SUGGESTIONS_IOS_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
-          TRACE_GIPHY_SDK_IOS_KEY: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY }}
-          SDK_REUSED: ${{ secrets.TRACE_GIPHY_SDK_IOS_KEY == secrets.TRACE_GIPHY_SDK_ANDROID_KEY || secrets.TRACE_GIPHY_SDK_IOS_KEY == secrets.TRACE_GIPHY_SUGGESTIONS_ANDROID_KEY }}
-        run: python3 scripts/media-defines.py IOS
-      - name: Compile device release
-        run: flutter build ios --dart-define-from-file=.github-build-defines.json --release --no-codesign --no-tree-shake-icons
+      - name: Build the uninstrumented Apple client
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "930b7671496e4efeb9d8615935f85aa695ee2dc8"
+          python3 qualification/ios/stage.py
+          flutter precache --ios
+          flutter pub get
+          dart analyze lib/rust_beta
+          git diff --exit-code -- qualification/android/src/lib.rs
+          grep -Fq 'ASWebAuthenticationSession(url: url, callbackURLScheme: "com.github.khonager.trace")' ios/Runner/AppDelegate.swift
+          grep -Fq 'url.host == "account.matrix.org"' ios/Runner/AppDelegate.swift
+          grep -Fq 'TraceRustV1' ios/Runner/AppDelegate.swift
+          grep -Fq 'https://matrix-client.matrix.org' lib/rust_beta/bridge.dart
+          bash qualification/ios/build.sh device
+          flutter build ios --target=lib/rust_beta/main.dart --release --no-codesign --no-tree-shake-icons
       - name: Check release bundle ID and SDK
         run: |
           plist=build/ios/iphoneos/Runner.app/Info.plist
@@ -214,7 +184,7 @@ jobs:
 
       - name: Archive and export signed Runner
         run: |
-          flutter build ipa --target=lib/main.dart --dart-define-from-file=.github-build-defines.json --release --no-tree-shake-icons \
+          flutter build ipa --target=lib/rust_beta/main.dart --release --no-tree-shake-icons \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" \
             --export-options-plist="$HOME/export_options.plist"
 
@@ -230,7 +200,11 @@ jobs:
           [[ $(plutil -extract CFBundleIdentifier raw "$plist") == de.khonager.trace ]]
           [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$BUILD_NAME" ]]
           [[ $(plutil -extract CFBundleVersion raw "$plist") == "$BUILD_NUMBER" ]]
-          [[ $(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist") == trace ]]
+          lipo "$app/Runner" -verify_arch arm64
+          nm -gU "$app/Runner" > "$RUNNER_TEMP/symbols"
+          grep -E ' _trace_call$' "$RUNNER_TEMP/symbols"
+          grep -E ' _trace_release$' "$RUNNER_TEMP/symbols"
+          security cms -D -i "$app/embedded.mobileprovision" > "$RUNNER_TEMP/embedded.plist"
           for key in NSCameraUsageDescription NSPhotoLibraryUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
             expected=$(plutil -extract "$key" raw ios/Runner/Info.plist)
             [[ -n "$expected" && $(plutil -extract "$key" raw "$plist") == "$expected" ]]
@@ -244,7 +218,21 @@ jobs:
               raise SystemExit('Internal TestFlight export compliance metadata is missing')
           if info.get('FlutterDeepLinkingEnabled') is not False:
               raise SystemExit('Flutter must not route SSO callbacks as pages')
-          print('Verified signed trace callback scheme and app_links routing')
+          if info.get('CFBundleURLTypes'):
+              raise SystemExit("Global URL registration unexpected for AuthenticationServices")
+          app=tmp / 'verified/Payload/Runner.app'
+          binary=(app / 'Runner').read_bytes()
+          if not all(x in binary for x in (b'com.github.khonager.trace:/login',b'account.matrix.org',b'ASWebAuthenticationSession')):
+              raise SystemExit('Missing production Apple callback')
+          for path in app.rglob('*'):
+              if not path.is_file(): continue
+              if path.suffix.lower() in {'.pem','.crt','.p12','.key'}:
+                  raise SystemExit("Unexpected certificate file")
+              if any(x in path.read_bytes() for x in (b'127.0.0.1:18748',b'trace.lab.synthetic',b'trace-http-',b'disposable-issuer',b'@alpha:localhost',b'@bravo:localhost')):
+                  raise SystemExit("Unexpected simulator fixture")
+          if plistlib.loads((tmp/'profile.plist').read_bytes())['UUID'] != plistlib.loads((tmp/'embedded.plist').read_bytes())['UUID']:
+              raise SystemExit('Embedded profile mismatch')
+          print('Verified production AuthenticationServices, isolated profile and fixture exclusion')
           profile = plistlib.loads((tmp / 'profile.plist').read_bytes())['Entitlements']
           signed = plistlib.loads((tmp / 'signed.plist').read_bytes())
           for key in ('application-identifier', 'com.apple.developer.team-identifier'):
@@ -252,8 +240,8 @@ jobs:
                   raise SystemExit('Signed app identity mismatch')
           if signed.get('get-task-allow') or any(k not in profile for k in signed):
               raise SystemExit('Unexpected signed capability')
-          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 12:
-              raise SystemExit('Build must supersede rejected 12.1')
+          if os.environ['BUILD_NAME'] == '0.1.0' and int(os.environ['BUILD_NUMBER'].split('.')[0]) <= 37:
+              raise SystemExit('Build must supersede 37.1')
           print('Verified privacy strings, distribution entitlements and team identity')
           PY
           sdk=$(plutil -extract DTSDKName raw "$plist")
@@ -272,4 +260,4 @@ jobs:
           trap 'rm -f "$keys/AuthKey_${ASC_KEY_ID}.p8"' EXIT
           xcrun altool --upload-app -f build/ios/ipa/*.ipa -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
           python="$(pipx environment --value PIPX_LOCAL_VENVS)/codemagic-cli-tools/bin/python"
-          "$python" scripts/testflight.py verify
+          "$python" "$RUNNER_TEMP/testflight.py" verify

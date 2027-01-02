@@ -24,11 +24,17 @@ def fetch(path, **filters):
     return response.json()["data"]
 
 
+def audience(build):
+    groups = fetch("betaGroups", **{"filter[builds]": build["id"], "limit": 200})
+    if len(groups) >= 200 or any(not g["attributes"]["isInternalGroup"] for g in groups):
+        sys.exit("Unexpected TestFlight group configuration.")
+    return {g["id"] for g in groups}
+
+
 def internal(build):
     path = "builds/" + build["id"] + "/buildBetaDetail"
     state = fetch(path)["attributes"]["internalBuildState"]
-    groups = fetch("betaGroups", **{"filter[builds]": build["id"], "limit": 200})
-    count = sum(g["attributes"]["isInternalGroup"] for g in groups)
+    count = len(audience(build))
     # This is public CI. Keep tester and group names private.
     print(f"Internal state {state}, linked internal groups {count}", flush=True)
     return state == "IN_BETA_TESTING" and count > 0
@@ -41,6 +47,11 @@ def main():
     version = os.environ["BUILD_NAME"]
     filters = {"filter[app]": apps[0]["id"], "filter[preReleaseVersion.platform]": "IOS",
                "filter[preReleaseVersion.version]": version}
+    previous, = fetch("builds", **filters, **{"filter[version]": "37.1"})
+    target = audience(previous)
+    if version != "0.1.0" or not target or previous["attributes"]["processingState"] != "VALID":
+        sys.exit("Missing qualified prior internal distribution.")
+    print("Confirmed previous 37.1 VALID and existing internal groups", len(target), flush=True)
     if sys.argv[1] == "check":
         builds = fetch("builds", **filters, sort="-uploadedDate", limit=200)
         for build in builds:
@@ -48,17 +59,14 @@ def main():
             if attrs["expired"] or attrs["processingState"] not in ("VALID", "PROCESSING"):
                 continue
             print(f"Existing Trace {version} ({attrs['version']}) {attrs['processingState']}")
-            # Build 15.1 and earlier did not register the iOS SSO callback.
-            # Report their current distribution state but permit this upgrade.
-            if attrs["processingState"] == "VALID" and version == "0.1.0" and int(attrs["version"].split(".")[0]) <= 15:
-                internal(build)
+            if attrs["processingState"] == "VALID" and int(attrs["version"].split(".")[0]) <= 37:
                 continue
             if attrs["processingState"] == "VALID" and internal(build):
                 print("An internal build is already available. Skipping upload.")
                 return
             sys.exit("Review the current build in TestFlight before uploading another.")
         major = max([int(b["attributes"]["version"].split(".")[0]) for b in builds] + [0])
-        number = max(16, major + 1, int(os.environ["GITHUB_RUN_NUMBER"]), int(os.environ["BASE"]))
+        number = max(38, major + 1, int(os.environ["GITHUB_RUN_NUMBER"]), int(os.environ["BASE"]))
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"number={number}.{os.environ['GITHUB_RUN_ATTEMPT']}", file=out)
         return
@@ -72,8 +80,10 @@ def main():
             print(f"Trace {version} ({number}) {state}", flush=True)
             if state == "VALID":
                 if internal(build):
+                    if audience(build) != target:
+                        sys.exit("Review internal group assignment.")
+                    print("Same internal group set confirmed.")
                     return
-                sys.exit("Check export compliance and internal group assignment in TestFlight.")
             if state in ("FAILED", "INVALID"):
                 sys.exit("Apple could not process this build.")
         time.sleep(30)
