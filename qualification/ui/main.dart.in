@@ -1,3 +1,4 @@
+import 'package:trace/features/settings/application/appearance_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:io';
@@ -7,23 +8,63 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:trace/core/secure_storage.dart';
 import 'package:trace/core/matrix/matrix_client_port.dart';
-import 'package:trace/features/chat/presentation/chats_page.dart' show traceRoomRow;
+import 'package:trace/features/chat/presentation/chats_page.dart' show traceRoomRow, traceAvatar;
 import 'package:trace/features/chat/presentation/message_list.dart';
 import 'bridge.dart';
 import 'vault.dart';
 
+ThemeData _darkTheme() => ThemeData(
+  colorScheme:
+      ColorScheme.fromSeed(
+        seedColor: const Color(0xFF889EAE),
+        brightness: Brightness.dark,
+      ).copyWith(
+        primary: const Color(0xFFD1E6F8),
+        onPrimary: const Color(0xFF102331),
+        surface: const Color(0xFF191C20),
+        onSurface: const Color(0xFFF1F3F6),
+        surfaceContainer: const Color(0xFF24282D),
+        surfaceContainerHigh: const Color(0xFF333A42),
+        secondaryContainer: const Color(0xFF314D62),
+        onSecondaryContainer: const Color(0xFFE5F3FF),
+      ),
+  scaffoldBackgroundColor: const Color(0xFF111417),
+  useMaterial3: true,
+);
+
+
+final appearance = AppearanceSettings();
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(
-    MaterialApp(
-      theme: ThemeData(colorSchemeSeed: Colors.teal),
-      darkTheme: ThemeData(
-        colorSchemeSeed: Colors.teal,
-        brightness: Brightness.dark,
+  unawaited(appearance.load().catchError((Object _) {}));
+  runApp(ListenableBuilder(listenable:appearance,builder:(_,_)=>MaterialApp(
+      title:'Trace',debugShowCheckedModeBanner:false,
+      themeMode:appearance.themeMode,
+      darkTheme:_darkTheme(),
+      theme: ThemeData(
+        colorScheme: const ColorScheme.light(
+          primary: Color(0xFF202124),
+          onPrimary: Colors.white,
+          surface: Color(0xFFF7F7F5),
+          onSurface: Color(0xFF202124),
+          surfaceContainer: Color(0xFFECECEA),
+          surfaceContainerHigh: Color(0xFFE3E3E0),
+          secondaryContainer: Color(0xFFD7D7D3),
+          onSecondaryContainer: Color(0xFF202124),
+          outline: Color(0xFFC9C9C5),
+        ),
+        dividerTheme: const DividerThemeData(
+          color: Color(0xFFD7D7D3),
+          thickness: 0.7,
+          space: 1,
+        ),
+        scaffoldBackgroundColor: const Color(0xFFE9E9E6),
+        useMaterial3: true,
       ),
-      home: const Home(),
-    ),
-  );
+
+      home:const Home(),
+  )));
 }
 
 class Home extends StatefulWidget {
@@ -90,7 +131,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
   Future<void> copyDiagnostic() async {
     const screens={'startup','login','rooms','opening','chat','verify'};
     final screen=screens.contains(page)?page:'other';
-    final report=['Trace Android dev.122 ${DateTime.now().toUtc().toIso8601String()}',
+    final report=['Trace Android dev.123 ${DateTime.now().toUtc().toIso8601String()}',
       'screen=$screen offline=$offline busy=$busy error=${error.isNotEmpty}',...RustSandbox.failures].join('\n');
     await Clipboard.setData(ClipboardData(text:report));
     if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Diagnostic copied')));
@@ -343,7 +384,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final cached=recent.remove(id);
     if(cached!=null)recent[id]=cached;
     setState((){
-      title=room['name'];
+      searching=false;query='';
+      title=roomLabel(room);
       // Recheck local membership and history access before showing a warm room.
       rows=[];
       bucket=cached?.bucket??PageStorageBucket();
@@ -385,6 +427,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
 
 
   void purge(){
+    searching=false;query='';
+    if(mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
     recent.clear();
     rows=[];
     bucket=PageStorageBucket();
@@ -503,6 +547,44 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     });
   }
 
+  String roomLabel(dynamic room){
+    final name=(room['name'] as String?)?.trim()??'';
+    return name.isEmpty||name.startsWith('!')?'Chat':name;
+  }
+
+  bool searching=false;
+  String query='';
+  Widget roomList(){
+    final matches=query.isEmpty?rooms:rooms.where((r)=>roomLabel(r).toLowerCase().contains(query)).toList();
+    return Column(children:[
+      if(searching)Padding(padding:const EdgeInsets.fromLTRB(12,4,12,10),
+        child:TextField(autofocus:true,autocorrect:false,enableSuggestions:false,
+          decoration:const InputDecoration(hintText:'Search chats',prefixIcon:Icon(Icons.search),border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(22)))),
+          onChanged:(value)=>setState(()=>query=value.trim().toLowerCase()))),
+      Expanded(child:matches.isEmpty?Center(child:Text(rooms.isNotEmpty?'No matching chats':busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
+        ListView.builder(key:PageStorageKey(searching?'matches':'rooms'),padding:const EdgeInsets.all(10),itemCount:matches.length,itemBuilder:(context,i){
+          final r=matches[i];
+          return traceRoomRow(r['id'],roomLabel(r),()=>enter(r));
+        })),
+    ]);
+  }
+
+  void settings(){
+    showModalBottomSheet<void>(context:context,useSafeArea:true,showDragHandle:true,
+      builder:(context)=>SafeArea(child:ListView(shrinkWrap:true,children:[
+        ListTile(title:const Text('Signed in as'),subtitle:SelectableText(sdk.me)),
+        const ListTile(title:Text('Appearance')),
+        ListenableBuilder(listenable:appearance,builder:(_,_)=>Column(children:[
+          for(final mode in ThemeMode.values)
+            ListTile(title:Text(switch(mode){
+              ThemeMode.system=>'System',ThemeMode.dark=>'Dark',ThemeMode.light=>'Light'}),
+              selected:appearance.themeMode==mode,
+              trailing:appearance.themeMode==mode?const Icon(Icons.check):null,
+              onTap:()=>appearance.setThemeMode(mode)),
+        ])),
+      ])));
+  }
+
   Widget bubble(MatrixMessage msg) {
     final mine=msg.sentByMe;
     final colors=Theme.of(context).colorScheme;
@@ -512,21 +594,24 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       MatrixMessageKind.audio=>'Audio',MatrixMessageKind.image=>'Photo',
       MatrixMessageKind.video=>'Video',_=>'File',
     };
+    final ink=mine?colors.surface:colors.onSurface;
     return Align(alignment:mine?Alignment.centerRight:Alignment.centerLeft,
       child:Container(
-        constraints:BoxConstraints(maxWidth:MediaQuery.sizeOf(context).width*.77),
-        margin:const EdgeInsets.symmetric(vertical:4),
-        padding:const EdgeInsets.symmetric(horizontal:15,vertical:10),
-        decoration:BoxDecoration(color:mine?colors.primaryContainer:colors.surfaceContainerHighest,
-          borderRadius:BorderRadius.circular(19)),
-        child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        constraints:BoxConstraints(maxWidth:MediaQuery.sizeOf(context).width*.80),
+        margin:const EdgeInsets.fromLTRB(12,0,12,8),
+        padding:const EdgeInsets.symmetric(horizontal:14,vertical:10),
+        decoration:BoxDecoration(color:mine?colors.onSurface:colors.surfaceContainer,
+          border:Border.all(color:mine?colors.surface.withValues(alpha:.32):colors.outline.withValues(alpha:.65)),
+          boxShadow:[BoxShadow(color:colors.onSurface.withValues(alpha:.1),blurRadius:8,offset:const Offset(0,2))],
+          borderRadius:BorderRadius.circular(16)),
+        child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:mine?CrossAxisAlignment.end:CrossAxisAlignment.start,children:[
           if(!mine) Text(msg.senderName,style:Theme.of(context).textTheme.labelMedium,overflow:TextOverflow.ellipsis),
           if(locked||media) Row(mainAxisSize:MainAxisSize.min,children:[
-            Icon(locked?Icons.lock_outline:Icons.attachment,size:18),const SizedBox(width:6),
-            Flexible(child:Text(locked?(msg.body=='Syncing encrypted history…'?msg.body:'Message unavailable'):'$label • preview unavailable')),
-          ]) else SelectableText(msg.body),
+            Icon(locked?Icons.lock_outline:Icons.attachment,color:ink,size:18),const SizedBox(width:6),
+            Flexible(child:Text(locked?(msg.body=='Syncing encrypted history…'?msg.body:'Message unavailable'):'$label • preview unavailable',style:TextStyle(color:ink))),
+          ]) else SelectableText(msg.body,style:TextStyle(color:ink,fontSize:16)),
           const SizedBox(height:3),
-          Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(msg.timestamp.toLocal())),style:Theme.of(context).textTheme.labelSmall)
+          Row(mainAxisSize:MainAxisSize.min,children:[Text(MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(msg.timestamp.toLocal())),style:Theme.of(context).textTheme.labelSmall?.copyWith(color:ink)),if(mine&&!locked)Padding(padding:const EdgeInsets.only(left:4),child:Icon(Icons.check,size:14,color:ink,semanticLabel:'Sent to server'))])
         ])));
   }
 
@@ -536,16 +621,17 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     onPopInvokedWithResult:(didPop,_) {if(!didPop) back();},
     child:Scaffold(
     appBar: AppBar(
-      title: Text(inside?title:page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
+      title: inside?Row(children:[traceAvatar(title),const SizedBox(width:10),Expanded(child:Text(title,overflow:TextOverflow.ellipsis))]):Text(page=='rooms'?'Chats':'Trace',overflow:TextOverflow.ellipsis),
       leading:inside?BackButton(onPressed:back):null,
       actions:[
         IconButton(tooltip:'Copy diagnostic',icon:const Icon(Icons.copy_outlined),onPressed:copyDiagnostic),
+        if(page=='rooms') IconButton(tooltip:searching?'Close search':'Search chats',icon:Icon(searching?Icons.close:Icons.search),onPressed:()=>setState((){searching=!searching;query='';})),
         if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:refreshRooms),
-        if(page=='chat'&&checking)const Center(child:Text('Updating…')),
+        if(page=='chat'&&checking)const Center(child:SizedBox.square(dimension:16,child:CircularProgressIndicator(strokeWidth:2))),
         if(page=='chat')IconButton(tooltip:'Optional history recovery',icon:const Icon(Icons.key_outlined),onPressed:busy?null:(){
           generation++;timer?.cancel();setState((){page='verify';error='';});
         }),
-        if(inside)const Padding(padding:EdgeInsets.only(right:18),child:Icon(Icons.lock_outline,size:20)),
+        if(page=='rooms') IconButton(tooltip:'Settings',onPressed:settings,icon:const Icon(Icons.settings_outlined)),
       ],
     ),
     body: SafeArea(
@@ -563,18 +649,18 @@ class _Home extends State<Home> with WidgetsBindingObserver {
             if(page=='chat'&&limited)const Text('Only recent messages are saved on this device.'),
             if (error.isNotEmpty) Text(error),
             if(page=='rooms')
-              Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
-                ListView.builder(key:const PageStorageKey('rooms'),itemCount:rooms.length,itemBuilder:(context,i){
-                  final r=rooms[i];
-                  return traceRoomRow(r['id'],r['name'],()=>enter(r));
-                }))
+              Expanded(child:roomList())
             else if(page=='chat') ...[
               Expanded(child:rows.isEmpty?Center(child:Text(offline?'No messages saved here yet.':'No recent messages')):
                 PageStorage(bucket:bucket,child:MessageList(key:PageStorageKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
                   onLoadOlder:()async{},itemBuilder:(context,i)=>bubble(rows[rows.length-i-1])))),
               Padding(padding:const EdgeInsets.all(10),child:Row(children:[
                 Expanded(child:TextField(controller:draft,minLines:1,maxLines:4,
-                  decoration:const InputDecoration(hintText:'Message',filled:true,border:OutlineInputBorder(borderSide:BorderSide.none,borderRadius:BorderRadius.all(Radius.circular(25)))))),
+                  textInputAction:TextInputAction.send,onEditingComplete:(){},
+                  onSubmitted:(_){if(!busy&&!offline)run(send);},
+                  decoration:const InputDecoration(hintText:'Message',isDense:true,
+                    contentPadding:EdgeInsets.symmetric(horizontal:14,vertical:11),
+                    border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(22)))))),
                 const SizedBox(width:8),
                 IconButton.filled(tooltip:'Send',onPressed:busy||offline?null:()=>run(send),icon:const Icon(Icons.arrow_upward))
               ])),
