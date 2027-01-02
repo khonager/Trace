@@ -19,6 +19,8 @@ if sys.argv[1]=='sdk':
           D::NotSupported=>"lab-unsupported",
           D::Http(H::Reqwest(q)) if q.is_timeout()=>"lab-timeout",
           D::Http(H::Reqwest(q)) if q.is_connect()=>"lab-connect",
+          D::Http(H::Reqwest(q)) if q.is_body()=>"lab-body",
+          D::Http(H::Reqwest(q)) if q.is_decode()=>"lab-decode",
           D::Http(H::Reqwest(_))=>"lab-request",
           D::Http(H::Api(_))=>"lab-response",
           D::Http(H::IntoHttp(_))=>"lab-version",
@@ -182,7 +184,7 @@ def wait(name,value):
             return
         time.sleep(.5)
     print('Synthetic stages',[(k,(tmp/('trace-'+k)).exists()) for k in stages],flush=True)
-    for code in ('lab-unsupported','lab-timeout','lab-connect','lab-request','lab-response','lab-version','lab-json','lab-policy','lab-url','lab-other','storage','client','discovery','issuer','authorize','registration','exchange','return-session','return-state','return-issuer','save','sync-auth','sync-network','sync-timeout','room-access','send-encrypted','sync-store','sync-process','sync-response','identity','timeout'):
+    for code in ('lab-body','lab-decode','lab-unsupported','lab-timeout','lab-connect','lab-request','lab-response','lab-version','lab-json','lab-policy','lab-url','lab-other','storage','client','discovery','issuer','authorize','registration','exchange','return-session','return-state','return-issuer','save','sync-auth','sync-network','sync-timeout','room-access','send-encrypted','sync-store','sync-process','sync-response','identity','timeout'):
         if (tmp/('trace-error-'+code)).exists():print('Rust stage',code,flush=True)
     raise RuntimeError('Missing '+name+' marker')
 import provider as lab

@@ -88,12 +88,15 @@ def seed():
     print('Two private encrypted Synapse rooms ready',flush=True)
 
 class Provider(BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
     def log_message(self,*args):pass
     def reply(self,status,data):
+        payload=data if isinstance(data,bytes) else json.dumps(data).encode()
         self.send_response(status)
+        self.send_header('Content-Length',str(len(payload)))
         self.send_header('Content-Type','application/json')
         self.end_headers()
-        self.wfile.write(data if isinstance(data,bytes) else json.dumps(data).encode())
+        self.wfile.write(payload)
     def handle_api(self):
         global encrypted
         if offline:return self.reply(503,{'errcode':'M_UNAVAILABLE'})
@@ -119,6 +122,7 @@ class Provider(BaseHTTPRequestHandler):
             codes[code]=q
             print('Browser authorize with S256',flush=True)
             self.send_response(302)
+            self.send_header('Content-Length','0')
             self.send_header('Location',callback+'?'+urlencode(dict(code=code,state=q['state'][0],iss=origin+'/'))+'#')
             self.end_headers()
             return
