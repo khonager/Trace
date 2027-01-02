@@ -23,6 +23,11 @@ final class SignInFailure implements Exception {
   final bool active,reader;
 }
 
+// Keep the isolate entry outside the session method. An in-flight avatar
+// future can retain widgets, codecs and other objects that cannot be sent.
+Future<Object> _isolated(String library, Map<String,Object> input) =>
+    Isolate.run(()=>_invoke(library,input));
+
 Object _invoke(String library, Map<String, Object> input) {
   final lib = DynamicLibrary.open(library);
   final call = lib
@@ -126,6 +131,22 @@ final class RustSandbox implements SandboxBackend {
     final data=await _run({'op':'cached'}) as List;
     return (_decode(data.first as List),data.last as bool);
   }
+  int avatarRevision=0;
+  final _avatars=<(String?,bool,int),Future<Uint8List?>>{};
+  Future<Uint8List?> avatar(String? roomId,bool online,bool Function() visible)async{
+    final key=(roomId,online,avatarRevision);
+    while(_avatars.length>=4&&!_avatars.containsKey(key)){
+      try{await Future.any(_avatars.values);}catch(_){}
+      if(!visible()||key.$3!=avatarRevision)return null;
+    }
+    return _avatars.putIfAbsent(key,()async{
+      try{
+        final data=await _run({'op':'cached','room':roomId??'','owner':me,'avatar':roomId==null?'self':'room','online':online}) as List;
+        return data.isEmpty?null:Uint8List.fromList(data.cast<int>());
+      }finally{_avatars.remove(key);}
+    });
+  }
+
   Future<MatrixMessage?> preview(String roomId) async {
     final data=await _run({'op':'cached','room':roomId,'preview':true}) as List;
     return _decode(data.first as List).lastOrNull;
@@ -157,10 +178,10 @@ final class RustSandbox implements SandboxBackend {
     if(expected!=null && (request['op']=='finish'||request['op']=='open'))request['expected']=expected!;
     request['root'] = root;
     request['direct']=true;
-    request.putIfAbsent('room', () => selected);
+    request['room'] ??= selected;
     final path = library;
     try{
-      return await Isolate.run(() => _invoke(path, request));
+      return await _isolated(path,request);
     }on SignInFailure catch(e){
       const ops={'resume','binding','begin','open','finish','local','select','send','timeline','cached','rooms','restore','close','cancel'};
       const stages={'storage','client','discovery','issuer','registration','authorize','password','return-session','return-expired','return-route','return-state','return-issuer','return-provider','return-code','exchange','exchange-timeout','sync-timeout','rooms-timeout','rooms','identity','sync-init','sync-auth','sync-scope','sync-rate','sync-network','sync-server','sync-response','recheck','sync-refresh','sync-http','sync-store','sync-crypto','sync-process','backup-check','backup-missing','verify','room-access','send-encrypted','locked','save','timeout','op','profile'};
