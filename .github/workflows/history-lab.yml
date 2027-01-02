@@ -107,10 +107,12 @@ jobs:
             bash qualification/android/tests/run.sh
 
       - name: Inspect synthetic room screens
+        if: always()
         run: |
-          for name in light night list; do
+          for name in light night list warm; do
+            test -f "/tmp/trace-$name.png" || continue
             echo "BEGIN-$name"
-            convert "/tmp/trace-$name.png" -resize 320x -quality 78 jpeg:- | base64
+            /usr/bin/convert "/tmp/trace-$name.png" -resize 320x -quality 78 jpeg:- | base64
             echo "END-$name"
           done
       - uses: actions/upload-artifact@v4

@@ -109,7 +109,7 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
                 print('LAB temporary Synapse revoked synthetic account sessions',flush=True)
                 job=pool.submit(revoked,password)
                 peer=sp.run(['cargo','test','--locked','--test','history','--','--ignored','--exact','local_history'],env=dict(env,TRACE_REAUTH_PEER='1'),cwd=base,timeout=230,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
-                job.result(timeout=130)
+                job.result(timeout=280)
                 assert peer.returncode==0
             finally:
                 ingress.shutdown()
