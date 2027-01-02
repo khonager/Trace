@@ -35,6 +35,7 @@ def find(label=None, index=None, timeout=55):
                 return fields[index]
             continue
         for n in nodes:
+            if label in ('bringumbrella','freshandroid','buyoranges') and n.get('class')=='android.widget.EditText':continue
             if any(label == n.get(k, '') or label in n.get(k, '').splitlines()
                    for k in ['text', 'content-desc']):
                 return n
@@ -120,6 +121,8 @@ def exercise(password,root):
     find('bringumbrella')
     time.sleep(3)
     back()
+    time.sleep(2)
+    capture('preview-initial')
     find('You: bringumbrella',timeout=20)
     find('whileaway',timeout=15)
     find('You: grocery19',timeout=15)

@@ -818,7 +818,7 @@ class _PortraitState extends State<_Portrait>{
   }
   Future<void> loadPhoto()async{
     try{
-      final data=await widget.client.avatar(widget.room,widget.online);
+      final data=await widget.client.avatar(widget.room,widget.online,()=>mounted);
       if(!mounted||data==null||data.length<12||data.length>131072)return;
       if(data[0]!=137&&data[0]!=255&&data[0]!=82)return;
       final buffer=await ui.ImmutableBuffer.fromUint8List(data);

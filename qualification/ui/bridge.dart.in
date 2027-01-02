@@ -128,9 +128,12 @@ final class RustSandbox implements SandboxBackend {
   }
   int avatarRevision=0;
   final _avatars=<(String?,bool,int),Future<Uint8List?>>{};
-  Future<Uint8List?> avatar(String? roomId,bool online){
+  Future<Uint8List?> avatar(String? roomId,bool online,bool Function() visible)async{
     final key=(roomId,online,avatarRevision);
-    if(_avatars.length>=4&&!_avatars.containsKey(key))return Future.value();
+    while(_avatars.length>=4&&!_avatars.containsKey(key)){
+      try{await Future.any(_avatars.values);}catch(_){}
+      if(!visible()||key.$3!=avatarRevision)return null;
+    }
     return _avatars.putIfAbsent(key,()async{
       try{
         final data=await _run({'op':'cached','room':roomId??'','owner':me,'avatar':roomId==null?'self':'room','online':online}) as List;
