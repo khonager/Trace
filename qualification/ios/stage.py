@@ -30,16 +30,102 @@ replace(main,'Could not open Android browser','Could not open browser')
 replace(main,'Sign in with your existing account.', 'Sign in with your existing account to start a new session. Earlier data stays separate. You can send new messages without restoring old chats.')
 plist=Path('ios/Runner/Info.plist')
 data=plistlib.loads(plist.read_bytes())
-data['CFBundleURLTypes']=[dict(CFBundleURLName='de.khonager.trace.login',CFBundleURLSchemes=['com.github.khonager.trace'])]
+# Only ASWebAuthenticationSession owns the return. No global URL handler.
+data.pop('CFBundleURLTypes',None)
 plist.write_bytes(plistlib.dumps(data))
+replace(main,"import 'package:url_launcher/url_launcher.dart';","")
+src=main.read_text()
+start=src.index('    // Discard any orphaned')
+end=src.index('      if (!redirect.hasScheme',start)
+src=src[:start]+"""    final url = await sdk.begin();
+    loginError = 'Could not open browser.';
+    final response = Completer<Uri>();
+    pending = response;
+    try {
+      if (mounted) setState(() {});
+      reportProgress('Waiting for browser sign-in…');
+      final redirect = await Future.any([appleAuthorize(url),response.future])
+          .timeout(const Duration(minutes:5));
+"""+src[end:]
+src=src.replace('      receiver?.cancel();',"""      try {
+        await authReturn.invokeMethod<void>('cancel');
+      } finally {
+        await sdk.cancel();
+      }""").replace('      }\n      await sdk.cancel();','      }')
+src=src.replace('  Future<void> browser()',"""  Future<Uri> appleAuthorize(Uri url) async {
+    final raw=await authReturn.invokeMethod<String>('authorize',url.toString());
+    return raw==null?Uri():Uri.parse(raw);
+  }
+
+  Future<void> browser()""")
+assert 'launchUrl' not in src and 'appleAuthorize(Uri' in src
+main.write_text(src)
 app='ios/Runner/AppDelegate.swift'
+replace(app,'import UIKit','''import UIKit
+import AuthenticationServices
+
+private final class TraceBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
+  private let anchor: UIWindow
+  private var session: ASWebAuthenticationSession?
+  private var reply: FlutterResult?
+  private var current: UUID?
+  init(anchor: UIWindow) { self.anchor = anchor; super.init() }
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { anchor }
+  func cancel() {
+    let active = session
+    let send = reply
+    current = nil
+    reply = nil
+    session = nil
+    active?.cancel()
+    send?(nil)
+  }
+  func begin(_ url: URL, _ result: @escaping FlutterResult) {
+    let id = UUID()
+    current = id
+    reply = result
+    let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "com.github.khonager.trace") { [weak self] callback, error in
+      DispatchQueue.main.async {
+        guard let self = self, self.current == id, let send = self.reply else { return }
+        self.current = nil
+        self.session = nil
+        self.reply = nil
+        if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin { send(nil); return }
+        guard error == nil, let raw = callback?.absoluteString, raw.utf8.count <= 8192,
+              raw.hasPrefix("com.github.khonager.trace:/login?") else {
+          send(FlutterError(code:"return", message:"Cannot verify sign-in response", details:nil)); return
+        }
+        send(raw)
+      }
+    }
+    auth.presentationContextProvider = self
+    auth.prefersEphemeralWebBrowserSession = true
+    session = auth
+    if !auth.start() {
+      current = nil
+      reply = nil
+      session = nil
+      result(FlutterError(code:"start",message:"Cannot start sign-in",details:nil))
+    }
+  }
+  var busy: Bool { current != nil }
+}
+''')
 replace(app,'    let storage = FlutterMethodChannel(','''    let auth = FlutterMethodChannel(name: "chat.trace/rust-auth-return",
       binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    var browser: TraceBrowser?
     auth.setMethodCallHandler { call, result in
-      guard call.method == "take" else { result(FlutterMethodNotImplemented); return }
-      let value = SceneDelegate.pendingLogin
-      SceneDelegate.pendingLogin = nil
-      result(value)
+      if call.method == "cancel" { browser?.cancel(); browser = nil; result(nil); return }
+      guard call.method == "authorize" else { result(FlutterMethodNotImplemented); return }
+      guard browser?.busy != true, let value = call.arguments as? String,
+            let url = URL(string: value), url.user == nil, url.password == nil,
+            url.scheme == "https", url.host == "account.matrix.org", (url.port ?? 443) == 443,
+            let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+              .first(where: { $0.activationState == .foregroundActive })?.windows.first(where: { $0.isKeyWindow })
+      else { result(FlutterError(code:"presentation", message:"Sign-in unavailable",details:nil)); return }
+      let owner = TraceBrowser(anchor: window)
+      browser = owner
+      owner.begin(url, result)
     }
     let storage = FlutterMethodChannel(''')
 replace(app,'"prepareMatrixStorage"','"prepareRustStorage"')
@@ -47,18 +133,10 @@ replace(app,'root.appendPathComponent("Matrix", isDirectory: true)','root.append
 replace(app,'        var values = URLResourceValues()', '''        try files.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                                 ofItemAtPath: root.path)
         var values = URLResourceValues()''')
-scene=Path('ios/Runner/SceneDelegate.swift')
-s=scene.read_text().split('  private func deliverLogin')[0]
-scene.write_text(s.replace('  // app_links buffers the first URL until the initialized client subscribes.\n','')+'''
-  static var pendingLogin: String?
-  private func deliverLogin(_ contexts: Set<UIOpenURLContext>) {
-    guard contexts.count == 1, let raw = contexts.first?.url.absoluteString,
-          raw.utf8.count <= 8192, raw.hasPrefix("com.github.khonager.trace:/login?"),
-          Self.pendingLogin == nil else { return }
-    Self.pendingLogin = raw
-  }
-}
-''')
+Path('ios/Runner/SceneDelegate.swift').write_text("""import Flutter
+import UIKit
+class SceneDelegate: FlutterSceneDelegate {}
+""")
 for config in ['Debug','Release']:
     with open(f'ios/Flutter/{config}.xcconfig','a') as out:
         out.write("""

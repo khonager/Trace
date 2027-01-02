@@ -42,7 +42,7 @@ jobs:
           flutter build ios --simulator --debug --config-only -t lib/rust_beta/main.dart
           (cd ios && pod install --silent)
           xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
-      - name: Exercise Rust startup and one-shot warm and cold returns
+      - name: Exercise AuthenticationServices, reject orphan responses and test cancellation twice
         timeout-minutes: 19
         run: |
           set -euo pipefail
@@ -57,6 +57,7 @@ jobs:
           cp "$RUNNER_TEMP/trace-scene.swift" ios/Runner/SceneDelegate.swift
           cp "$RUNNER_TEMP/trace-app.swift" ios/Runner/AppDelegate.swift
           cp "$RUNNER_TEMP/trace-main.dart" lib/rust_beta/main.dart
+          ! grep -F '18748' ios/Runner/AppDelegate.swift lib/rust_beta/main.dart || exit 1
           flutter build ios --release --no-codesign --no-tree-shake-icons -t lib/rust_beta/main.dart
           binary=build/ios/iphoneos/Runner.app/Runner
           lipo "$binary" -verify_arch arm64
