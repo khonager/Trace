@@ -384,6 +384,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     final cached=recent.remove(id);
     if(cached!=null)recent[id]=cached;
     setState((){
+      searching=false;query='';
       title=roomLabel(room);
       // Recheck local membership and history access before showing a warm room.
       rows=[];
@@ -426,6 +427,8 @@ class _Home extends State<Home> with WidgetsBindingObserver {
 
 
   void purge(){
+    searching=false;query='';
+    if(mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
     recent.clear();
     rows=[];
     bucket=PageStorageBucket();
@@ -549,6 +552,23 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     return name.isEmpty||name.startsWith('!')?'Chat':name;
   }
 
+  bool searching=false;
+  String query='';
+  Widget roomList(){
+    final matches=query.isEmpty?rooms:rooms.where((r)=>roomLabel(r).toLowerCase().contains(query)).toList();
+    return Column(children:[
+      if(searching)Padding(padding:const EdgeInsets.fromLTRB(12,4,12,10),
+        child:TextField(autofocus:true,autocorrect:false,enableSuggestions:false,
+          decoration:const InputDecoration(hintText:'Search chats',prefixIcon:Icon(Icons.search),border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(22)))),
+          onChanged:(value)=>setState(()=>query=value.trim().toLowerCase()))),
+      Expanded(child:matches.isEmpty?Center(child:Text(rooms.isNotEmpty?'No matching chats':busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
+        ListView.builder(key:PageStorageKey(searching?'matches':'rooms'),padding:const EdgeInsets.all(10),itemCount:matches.length,itemBuilder:(context,i){
+          final r=matches[i];
+          return traceRoomRow(r['id'],roomLabel(r),()=>enter(r));
+        })),
+    ]);
+  }
+
   void settings(){
     showModalBottomSheet<void>(context:context,useSafeArea:true,showDragHandle:true,
       builder:(context)=>SafeArea(child:ListView(shrinkWrap:true,children:[
@@ -605,6 +625,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       leading:inside?BackButton(onPressed:back):null,
       actions:[
         IconButton(tooltip:'Copy diagnostic',icon:const Icon(Icons.copy_outlined),onPressed:copyDiagnostic),
+        if(page=='rooms') IconButton(tooltip:searching?'Close search':'Search chats',icon:Icon(searching?Icons.close:Icons.search),onPressed:()=>setState((){searching=!searching;query='';})),
         if(page=='rooms') IconButton(tooltip:'Refresh chats',icon:const Icon(Icons.refresh),onPressed:busy?null:refreshRooms),
         if(page=='chat'&&checking)const Center(child:SizedBox.square(dimension:16,child:CircularProgressIndicator(strokeWidth:2))),
         if(page=='chat')IconButton(tooltip:'Optional history recovery',icon:const Icon(Icons.key_outlined),onPressed:busy?null:(){
@@ -628,11 +649,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
             if(page=='chat'&&limited)const Text('Only recent messages are saved on this device.'),
             if (error.isNotEmpty) Text(error),
             if(page=='rooms')
-              Expanded(child:rooms.isEmpty?Center(child:Text(busy?'':offline?'Waiting for connection…':error.isEmpty?'No chats yet.':'Refresh chats to retry.')):
-                ListView.builder(key:const PageStorageKey('rooms'),itemCount:rooms.length,itemBuilder:(context,i){
-                  final r=rooms[i];
-                  return traceRoomRow(r['id'],roomLabel(r),()=>enter(r));
-                }))
+              Expanded(child:roomList())
             else if(page=='chat') ...[
               Expanded(child:rows.isEmpty?Center(child:Text(offline?'No messages saved here yet.':'No recent messages')):
                 PageStorage(bucket:bucket,child:MessageList(key:PageStorageKey(sdk.selected),messageIds:[for(final m in rows.reversed)m.eventId],
