@@ -100,8 +100,12 @@ impl Phone {
         Ok(key)
     }
     async fn select(&mut self, id: &str) -> Result<()> {
-        let rooms = self.run("rooms", json!({})).await?;
-        assert!(rooms.as_array().unwrap().iter().any(|r| r["id"] == id));
+        for attempt in 0..6 {
+            let rooms=self.run("rooms",json!({})).await?;
+            if rooms.as_array().unwrap().iter().any(|r|r["id"]==id){break}
+            if attempt==5{return Err("membership not synchronized".into())}
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         self.run("select", json!({"room":id})).await?;
         self.args["room"] = json!(id);
         Ok(())
@@ -285,11 +289,13 @@ async fn scenario() -> Result<()> {
     assert!(a.run("select",json!({"room":"!missing:localhost"})).await.is_err());
     println!("LAB second resume retained device, wrong root/vault and nonmember blocked");
     b.open().await?;
+    println!("LAB peer ready");
     let created=a.post("createRoom",json!({"name":"HistoryLab","is_direct":true,"preset":"private_chat","invite":["@bravo:localhost"],"initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
     let id = created["room_id"].as_str().unwrap();
     std::fs::write(root().join("peerroom"),id)?;
     sync(&b.c()).await?;
     b.post(&format!("join/{id}"), json!({})).await?;
+    println!("LAB join accepted");
     a.select(id).await?;
     b.select(id).await?;
     println!("LAB encrypted DM joined");
@@ -319,27 +325,30 @@ async fn scenario() -> Result<()> {
     if std::env::var("TRACE_LAB_EMULATOR").is_ok(){
         a.post("createRoom",json!({"name":"ThirdLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
         let second=a.post("createRoom",json!({"name":"SecondLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
+        println!("LAB uploading synthetic profile images");
         let sun=a.c().media().upload(&"image/png".parse()?,std::fs::read(root().join("sun.png"))?,None).await?.content_uri;
         let sea=a.c().media().upload(&"image/png".parse()?,std::fs::read(root().join("sea.png"))?,None).await?.content_uri;
         a.r().set_avatar_url(&sun,None).await?;
         a.c().account().set_avatar_url(Some(&sea)).await?;
         sync(&a.c()).await?;
-        let image=a.run("cached",json!({"avatar":"room","online":true})).await?;
+        println!("LAB avatar state synchronized");
+        assert!(a.run("cached",json!({"avatar":"room","owner":"@bravo:localhost"})).await.is_err());
+        let image=a.run("cached",json!({"avatar":"room","owner":"@alpha:localhost","online":true})).await?;
         assert!(!image.as_array().unwrap().is_empty());
-        assert_eq!(image,a.run("cached",json!({"avatar":"room"})).await?);
+        assert_eq!(image,a.run("cached",json!({"avatar":"room","owner":"@alpha:localhost"})).await?);
         a.select(second["room_id"].as_str().unwrap()).await?;
         a.r().set_avatar_url(&sea,None).await?;
         sync(&a.c()).await?;
-        assert_eq!(a.run("cached",json!({"avatar":"room"})).await?,json!([]));
-        let other=a.run("cached",json!({"avatar":"room","online":true})).await?;
+        assert_eq!(a.run("cached",json!({"avatar":"room","owner":"@alpha:localhost"})).await?,json!([]));
+        let other=a.run("cached",json!({"avatar":"room","owner":"@alpha:localhost","online":true})).await?;
         assert_ne!(image,other);
         assert!(!other.as_array().unwrap().is_empty());
         a.r().set_avatar_url(&sun,None).await?;
         sync(&a.c()).await?;
-        assert_eq!(a.run("cached",json!({"avatar":"room"})).await?,json!([]));
+        assert_eq!(a.run("cached",json!({"avatar":"room","owner":"@alpha:localhost"})).await?,json!([]));
         a.r().remove_avatar().await?;
         sync(&a.c()).await?;
-        assert_eq!(a.run("cached",json!({"avatar":"room","online":true})).await?,json!([]));
+        assert_eq!(a.run("cached",json!({"avatar":"room","owner":"@alpha:localhost","online":true})).await?,json!([]));
         a.r().set_avatar_url(&sea,None).await?;
         println!("LAB authenticated avatar upload, replacement, removal, cache isolation passed");
         std::fs::write(root().join("ready"),b"ok")?;

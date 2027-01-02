@@ -23,7 +23,7 @@ listeners:
    type: http
    bind_addresses: ['127.0.0.1']
    resources:
-    - names: [client]
+    - names: [client, media]
 database:
  name: sqlite3
  args:
@@ -92,7 +92,12 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
         result=sp.run(['cargo','test','--locked','--test','history','--','--ignored','--nocapture','--exact','local_history'],env=env,cwd=base,timeout=210,stdout=sp.PIPE,stderr=sp.STDOUT,text=True)
         for line in result.stdout.splitlines():
             if line.startswith(('LAB ','test result:')):print(line)
-        if result.returncode:sys.exit(result.returncode)
+        if result.returncode:
+            import re
+            print("LAB failure lines",re.findall(r'panicked at tests/history.rs:(\d+)',result.stdout))
+            for tag in ['M_FORBIDDEN','M_NOT_FOUND','M_LIMIT_EXCEEDED','M_UNRECOGNIZED','membership not synchronized','Connection refused','Timeout','M_UNKNOWN_TOKEN']:
+                if tag in result.stdout:print('LAB category',tag)
+            sys.exit(result.returncode)
         if os.environ.get("TRACE_LAB_DELAY")=="1":
             check()
         if mobile:

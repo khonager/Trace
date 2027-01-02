@@ -443,6 +443,7 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  return Ok(json!([list,*offline]))
  }
  if op=="cached"{
+ if req.get("avatar").is_some() && req["owner"].as_str()!=Some(c.user_id().ok_or("identity")?.as_str()){return Err("identity".into())}
  if req["avatar"]=="self"{return avatar(c,cipher,None,req["online"]==true).await}
  stage("room-access");
  let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;

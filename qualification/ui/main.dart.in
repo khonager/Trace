@@ -331,6 +331,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
     try{
       final updated=await sdk.rooms();
       if(!mounted)return;
+      sdk.avatarRevision++;
       rooms=updated;
       recent.removeWhere((id,_)=>!rooms.any((r)=>r["id"]==id));
       if(ticket==generation)setState((){offline=false;failures=0;error='';});
@@ -463,7 +464,7 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       else if(reason=='room-access'){
         recent.remove(id);
         // A denied read may finish after navigation back to the chat list.
-        if(page=='rooms')setState((){accessRevision++;});
+        if(page=='rooms')setState((){sdk.avatarRevision++;accessRevision++;});
         if(ticket==generation && id==sdk.selected && e is SignInFailure){
           back();
           setState((){error=e.label;});
