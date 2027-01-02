@@ -1,0 +1,30 @@
+name: Local avatar and preview tests
+on:
+  push:
+    branches: [qa/trace-local-avatars]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+      - name: Test staged Flutter presentation
+        run: |
+          set -euo pipefail
+          sed -i '/^dependencies:$/a\  ffi: ^2.1.4' pubspec.yaml
+          # Use Ubuntu's packaged SQLite for this host-only widget test.
+          printf '\nhooks:\n  user_defines:\n    sqlite3:\n      source: system\n' >> pubspec.yaml
+          flutter pub get
+          mkdir lib/rust_beta
+          for src in qualification/ui/*.dart.in; do cp "$src" "lib/rust_beta/$(basename "$src" .in)"; done
+          export repo="$PWD"
+          sed -n '/^# Reuse presentation/,$p' qualification/stage.sh | bash -e
+          cp qualification/preview_test.dart.in test/local_preview_test.dart
+          flutter test test/local_preview_test.dart --reporter expanded
