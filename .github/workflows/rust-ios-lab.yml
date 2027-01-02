@@ -1,0 +1,44 @@
+name: Rust iOS qualification
+on:
+  push:
+    branches: [qa/rust-ios-123]
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.9'
+      - name: Stage Rust client and check Flutter
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 qualification/ios/stage.py
+          flutter precache --ios
+          flutter pub get
+          dart analyze lib/rust_beta
+      - name: Compile ARM64 simulator SDK
+        run: bash qualification/ios/build.sh sim
+      - name: Link real Flutter simulator app
+        run: |
+          set -euo pipefail
+          python3 qualification/ios/check.py instrument
+          flutter build ios --simulator --debug --config-only -t lib/rust_beta/main.dart
+          (cd ios && pod install --silent)
+          xcodebuild -quiet build -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY="-"
+      - name: Exercise Rust startup and one-shot warm and cold returns
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS-26")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Runner.app
+          python3 qualification/ios/check.py "$device"
+      - name: Compile ARM64 device SDK
+        run: bash qualification/ios/build.sh device
