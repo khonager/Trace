@@ -107,7 +107,7 @@ jobs:
             bash qualification/android/tests/run.sh
 
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: always()
         with:
           name: synthetic-navigation
           path: |

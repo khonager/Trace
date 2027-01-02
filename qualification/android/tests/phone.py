@@ -28,7 +28,7 @@ def find(label=None, index=None, timeout=55):
             continue
         nodes = [n for n in tree.iter('node') if n.get('package') == app]
         if label in ('Verify device','Try again','Recovery incomplete. Check your recovery key and connection.'):
-            assert not any(v in ('outbound','inbound','HistoryLab','freshpeer','freshandroid','whileaway','grocery19','You: bringumbrella') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
+            assert not any(v in ('outbound','inbound','HistoryLab','freshpeer','freshandroid','whileaway','You: grocery19','You: bringumbrella') for n in nodes for k in ('content-desc','text') for v in n.get(k,'').splitlines())
         fields = [n for n in nodes if n.get('class') == 'android.widget.EditText']
         if index is not None:
             if len(fields) > index:
@@ -120,7 +120,7 @@ def exercise(password,root):
     back()
     find('You: bringumbrella',timeout=20)
     find('whileaway',timeout=15)
-    find('grocery19',timeout=15)
+    find('You: grocery19',timeout=15)
     capture('preview')
     print('LAB authorized local previews in three rooms, including own message',flush=True)
     shell('input','keyevent','KEYCODE_WAKEUP')
@@ -134,7 +134,7 @@ def exercise(password,root):
         find('Offline · Reconnecting…',timeout=20)
         find('You: bringumbrella',timeout=20)
         find('whileaway',timeout=15)
-        find('grocery19',timeout=15)
+        find('You: grocery19',timeout=15)
         capture('preview-offline')
         print('LAB cold offline previews passed',flush=True)
         tap(find('HistoryLab'))
