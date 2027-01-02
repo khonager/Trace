@@ -452,7 +452,12 @@ class _Home extends State<Home> with WidgetsBindingObserver {
       final (next,allowed,trimmed)=await sdk.recent(recent.keys.toList());
       if(!mounted)return;
       recent.removeWhere((key,_)=>!allowed.contains(key));
-      if(ticket!=generation||id!=sdk.selected||!active||busy)return;
+      if(ticket!=generation||id!=sdk.selected||!active||busy){
+        // A final sync that completed after Back may contain the just-sent echo.
+        // Invalidate only mounted list readers, never replace another chat.
+        if(page=='rooms'&&active&&!busy)setState((){sdk.avatarRevision++;accessRevision++;});
+        return;
+      }
       setState((){
         rows=next;limited=trimmed;page='chat';checking=false;remember();
         offline=false;failures=0;

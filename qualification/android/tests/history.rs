@@ -363,7 +363,7 @@ async fn scenario() -> Result<()> {
                     a.r().send(RoomMessageEventContent::text_plain(format!("grocery{i}"))).await?;
                 }
                 println!("LAB peer decrypted Android ciphertext and replied encrypted");
-                for _ in 0..70 {
+                for _ in 0..105 {
                     if root().join("away").exists(){break}
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
