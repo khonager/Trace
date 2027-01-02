@@ -163,6 +163,49 @@ async fn save_room(c:&Client,r:&Room,cipher:&XChaCha20Poly1305,updates:Vec<Value
  c.state_store().set_custom_value(&room_key(r),sealed).await?;
  Ok((visible(&rows),limited))
 }
+// Bounded direct-mapped sealed thumbnail cache. No URL comes from Flutter.
+async fn avatar(c:&Client,cipher:&XChaCha20Poly1305,room:Option<&Room>,online:bool)->Result<Value>{
+ use std::hash::{Hash,Hasher,DefaultHasher};
+ let uri=match room{
+  Some(r)=>r.avatar_url().map(|u|u.to_owned()),
+  None if online=>c.account().get_avatar_url().await?,
+  None=>c.account().get_cached_avatar_url().await?,
+ };
+ let Some(uri)=uri.filter(|u|u.is_valid()) else{return Ok(json!([]))};
+ let owner=match room{Some(r)=>scope(c,r),None=>format!("self|{}|{:?}|{:?}",c.homeserver(),c.user_id(),c.device_id())};
+ let mut hash=DefaultHasher::new();owner.hash(&mut hash);
+ let key=format!("trace.avatar.v1/{}",hash.finish()%128).into_bytes();
+ let binding=format!("avatar:v1|{owner}|{uri}").into_bytes();
+ let mut bytes=None;
+ if let Some(blob)=c.state_store().get_custom_value(&key).await?{
+  if (25..=135168).contains(&blob.len()){
+   if let Ok(data)=cipher.decrypt(XNonce::from_slice(&blob[..24]),&blob[24..]){
+    bytes=data.strip_prefix(binding.as_slice()).and_then(|b|b.strip_prefix(&[0u8])).map(|b|b.to_vec());
+   }
+  }
+ }
+ let missing=bytes.is_none();
+ let data=match bytes{
+  Some(data)=>data,
+  None if !online=>return Ok(json!([])),
+  None=>{
+   let q=MediaRequestParameters{source:MediaSource::Plain(uri.clone()),format:MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(96u32.into(),96u32.into()))};
+   c.media().get_media_content(&q,false).await?
+  }
+ };
+ if data.is_empty()||data.len()>131072||binding.len()>4000{return Ok(json!([]))}
+ if let Some(r)=room{
+  if room_denied(c,r).await?||r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted()||r.avatar_url().as_deref()!=Some(uri.as_ref()){return Err("membership".into())}
+ }else if c.account().get_cached_avatar_url().await?.as_deref()!=Some(uri.as_ref()){return Ok(json!([]))}
+ if missing{
+  let mut plain=binding;plain.push(0);plain.extend_from_slice(&data);
+  let mut nonce=[0u8;24];std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+  let mut sealed=nonce.to_vec();
+  sealed.extend(cipher.encrypt(&XNonce::from(nonce),plain.as_slice()).map_err(|_|"seal")?);
+  c.state_store().set_custom_value(&key,sealed).await?;
+ }
+ Ok(json!(data))
+}
 async fn apply_updates(c:&Client,cipher:&XChaCha20Poly1305,response:matrix_sdk::sync::SyncResponse)->Result<()>{
  for (id,update) in response.rooms.joined{
  if update.timeline.events.is_empty(){continue}
@@ -400,11 +443,13 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  return Ok(json!([list,*offline]))
  }
  if op=="cached"{
+ if req["avatar"]=="self"{return avatar(c,cipher,None,req["online"]==true).await}
  stage("room-access");
  let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
  let r=c.get_room(&id).ok_or("membership")?;
  if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted()||room_denied(c,&r).await?{return Err("membership".into())}
  stage("sync-store");
+ if req["avatar"]=="room"{return avatar(c,cipher,Some(&r),req["online"]==true).await}
  // The SDK persists sync chunks. Room::messages pages are not inserted
  // into that cache, so merge the separately sealed pages for this room.
  let mut changes=vec![];

@@ -319,6 +319,29 @@ async fn scenario() -> Result<()> {
     if std::env::var("TRACE_LAB_EMULATOR").is_ok(){
         a.post("createRoom",json!({"name":"ThirdLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
         let second=a.post("createRoom",json!({"name":"SecondLab","preset":"private_chat","initial_state":[{"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}]})).await?;
+        let sun=a.c().media().upload(&"image/png".parse()?,std::fs::read(root().join("sun.png"))?,None).await?.content_uri;
+        let sea=a.c().media().upload(&"image/png".parse()?,std::fs::read(root().join("sea.png"))?,None).await?.content_uri;
+        a.r().set_avatar_url(&sun,None).await?;
+        a.c().account().set_avatar_url(Some(&sea)).await?;
+        sync(&a.c()).await?;
+        let image=a.run("cached",json!({"avatar":"room","online":true})).await?;
+        assert!(!image.as_array().unwrap().is_empty());
+        assert_eq!(image,a.run("cached",json!({"avatar":"room"})).await?);
+        a.select(second["room_id"].as_str().unwrap()).await?;
+        a.r().set_avatar_url(&sea,None).await?;
+        sync(&a.c()).await?;
+        assert_eq!(a.run("cached",json!({"avatar":"room"})).await?,json!([]));
+        let other=a.run("cached",json!({"avatar":"room","online":true})).await?;
+        assert_ne!(image,other);
+        assert!(!other.as_array().unwrap().is_empty());
+        a.r().set_avatar_url(&sun,None).await?;
+        sync(&a.c()).await?;
+        assert_eq!(a.run("cached",json!({"avatar":"room"})).await?,json!([]));
+        a.r().remove_avatar().await?;
+        sync(&a.c()).await?;
+        assert_eq!(a.run("cached",json!({"avatar":"room","online":true})).await?,json!([]));
+        a.r().set_avatar_url(&sea,None).await?;
+        println!("LAB authenticated avatar upload, replacement, removal, cache isolation passed");
         std::fs::write(root().join("ready"),b"ok")?;
         for _ in 0..135 {
             let rows=b.rows().await?;

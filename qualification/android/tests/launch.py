@@ -46,6 +46,11 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
     side = 800 if large else 96
     pixels=b''.join(b'\0'+hashlib.shake_256(i.to_bytes(2,'little') if large else bytes([i])).digest(3*side) for i in range(side))
     (root/'fixture.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',side,side,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b''))
+    for name,primary in [('sun',(255,81,24)),('sea',(13,191,161))]:
+        def pixel(x,y):
+            return bytes((255,255,255) if ((x-48)**2+(y-48)**2<18**2 if name=='sun' else abs(y-48-9*((x//12)%2))<6) else primary)
+        rows=b''.join(b'\0'+b''.join(pixel(x,y) for x in range(96)) for y in range(96))
+        (root/(name+'.png')).write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',96,96,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b''))
     sp.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anoisesrc=r=48000:seed=123:amplitude=0.02' if large else 'anullsrc=r=48000:cl=mono','-t','15' if large else '0.25','-c:a','libopus','-fflags','+bitexact','fixture.ogg'],cwd=root,check=True)
     for file in ['fixture.png','fixture.ogg']:
         data=(root/file).read_bytes()

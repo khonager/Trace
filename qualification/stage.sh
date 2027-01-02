@@ -46,16 +46,27 @@ cd "$repo"
 # Reuse presentation widgets only. The Rust entrypoint owns its session.
 cat >> "$repo/lib/features/chat/presentation/chats_page.dart" <<'DART'
 
-Widget traceAvatar(String label) => ExcludeSemantics(child:_InitialsAvatar(
-  initials:label.characters.first.toUpperCase(),diameter:36));
+// Use the original two-word convention without splitting a Unicode grapheme.
+// A Matrix user ID contributes only its localpart, never its server address.
+String _traceInitials(String label) {
+  var value=label.trim();
+  if(value.isEmpty||value.startsWith('!'))return '?';
+  if(value.startsWith('@'))value=value.substring(1).split(':').first;
+  final letters=value.split(RegExp(r'\s+')).where((s)=>s.isNotEmpty)
+      .take(2).map((part)=>part.characters.first.toUpperCase().characters.first).join();
+  return letters.isEmpty?'?':letters;
+}
 
-Widget traceRoomRow(String id,String name,VoidCallback open,{String preview="",String time=""}) {
+Widget traceAvatar(String label,{Uint8List? photo}) => ExcludeSemantics(child:_InitialsAvatar(
+  mediaUri:photo==null?null:Uri(scheme:"trace",path:"avatar"),onLoadMediaThumbnail:(_)async=>photo!,initials:_traceInitials(label),diameter:36));
+
+Widget traceRoomRow(String id,String name,VoidCallback open,{String preview="",String time="",Uint8List? photo}) {
  final label=name.trim().isEmpty?'Encrypted chat':name.trim();
  return SizedBox(height:_conversationRowHeight,child:_ConversationRow(
-   conversation:_Conversation(id:id,name:label,initials:label.characters.first.toUpperCase(),
-     preview:preview,time:time,unreadCount:0,messages:[]),
+   conversation:_Conversation(id:id,name:label,initials:_traceInitials(label),
+     profileMediaUri:photo==null?null:Uri(scheme:"trace",path:"avatar"),preview:preview,time:time,unreadCount:0,messages:[]),
    selected:false,avatarVisible:true,onTap:open,
-   onLoadMediaThumbnail: (_) async => throw StateError('No thumbnail')));
+   onLoadMediaThumbnail: (_) async => photo!));
 }
 DART
 
