@@ -444,13 +444,13 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  }
  if op=="cached"{
  if req.get("avatar").is_some() && req["owner"].as_str()!=Some(c.user_id().ok_or("identity")?.as_str()){return Err("identity".into())}
- if req["avatar"]=="self"{return avatar(c,cipher,None,req["online"]==true).await}
+ if req["avatar"]=="self"{return Box::pin(avatar(c,cipher,None,req["online"]==true)).await}
  stage("room-access");
  let id=RoomId::parse(req["room"].as_str().ok_or("room")?)?;
  let r=c.get_room(&id).ok_or("membership")?;
  if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted()||room_denied(c,&r).await?{return Err("membership".into())}
  stage("sync-store");
- if req["avatar"]=="room"{return avatar(c,cipher,Some(&r),req["online"]==true).await}
+ if req["avatar"]=="room"{return Box::pin(avatar(c,cipher,Some(&r),req["online"]==true)).await}
  // The SDK persists sync chunks. Room::messages pages are not inserted
  // into that cache, so merge the separately sealed pages for this room.
  let mut changes=vec![];

@@ -95,7 +95,7 @@ macaroon_secret_key: {secrets.token_urlsafe(40)}
         if result.returncode:
             import re
             print("LAB failure lines",re.findall(r'panicked at tests/history.rs:(\d+)',result.stdout))
-            for tag in ['M_FORBIDDEN','M_NOT_FOUND','M_LIMIT_EXCEEDED','M_UNRECOGNIZED','membership not synchronized','Connection refused','Timeout','M_UNKNOWN_TOKEN']:
+            for tag in ['stack overflow','overflowed its stack','panicked at','fatal runtime error','SIGABRT','SIGSEGV','M_FORBIDDEN','M_NOT_FOUND','M_LIMIT_EXCEEDED','M_UNRECOGNIZED','membership not synchronized','Connection refused','Timeout','M_UNKNOWN_TOKEN']:
                 if tag in result.stdout:print('LAB category',tag)
             sys.exit(result.returncode)
         if os.environ.get("TRACE_LAB_DELAY")=="1":

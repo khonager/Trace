@@ -71,7 +71,7 @@ impl Phone {
         } else if op != "select" {
             v["room"] = self.args["room"].clone()
         }
-        handle(&mut self.slot, v).await
+        Box::pin(handle(&mut self.slot, v)).await
     }
     async fn open(&mut self) -> Result<()> {
         self.run("open", json!({})).await?;
@@ -297,6 +297,7 @@ async fn scenario() -> Result<()> {
     b.post(&format!("join/{id}"), json!({})).await?;
     println!("LAB join accepted");
     a.select(id).await?;
+    println!("LAB creator membership synchronized");
     b.select(id).await?;
     println!("LAB encrypted DM joined");
 
@@ -400,7 +401,7 @@ async fn scenario() -> Result<()> {
 #[ignore = "use tests/launch.py to provision local fixtures"]
 fn local_history() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let result = rt.block_on(scenario());
+    let result = rt.block_on(Box::pin(scenario()));
     if result.is_err() {
         println!("LAB stopped at sanitized stage {}", STAGE.with(|s| s.get()));
         panic!("fixture failed")
