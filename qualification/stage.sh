@@ -46,11 +46,14 @@ cd "$repo"
 # Reuse presentation widgets only. The Rust entrypoint owns its session.
 cat >> "$repo/lib/features/chat/presentation/chats_page.dart" <<'DART'
 
+Widget traceAvatar(String label) => ExcludeSemantics(child:_InitialsAvatar(
+  initials:label.characters.first.toUpperCase(),diameter:36));
+
 Widget traceRoomRow(String id,String name,VoidCallback open) {
  final label=name.trim().isEmpty?'Encrypted chat':name.trim();
  return SizedBox(height:_conversationRowHeight,child:_ConversationRow(
    conversation:_Conversation(id:id,name:label,initials:label.characters.first.toUpperCase(),
-     preview:'Encrypted chat',time:'',unreadCount:0,messages:[]),
+     preview:'Tap to open',time:'',unreadCount:0,messages:[]),
    selected:false,avatarVisible:true,onTap:open,
    onLoadMediaThumbnail: (_) async => throw StateError('No thumbnail')));
 }

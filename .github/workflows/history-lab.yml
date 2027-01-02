@@ -106,11 +106,21 @@ jobs:
           script: |
             bash qualification/android/tests/run.sh
 
+      - name: Inspect synthetic room screens
+        run: |
+          for name in light night list; do
+            echo "BEGIN-$name"
+            convert "/tmp/trace-$name.png" -resize 320x -quality 78 jpeg:- | base64
+            echo "END-$name"
+          done
       - uses: actions/upload-artifact@v4
         if: success()
         with:
           name: synthetic-navigation
           path: |
+            /tmp/trace-list.png
+            /tmp/trace-night.png
+            /tmp/trace-light.png
             /tmp/trace-warm.png
             /tmp/trace-offline.png
             /tmp/trace-second.png
