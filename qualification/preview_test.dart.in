@@ -1,0 +1,41 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:trace/rust_beta/main.dart' show LocalRoomRow,PreviewReads;
+import 'package:trace/core/matrix/matrix_client_port.dart';
+
+void main(){
+  testWidgets('Real chat row isolates late previews and preserves navigation',(tester)async{
+    final reads=PreviewReads();
+    var opened=false;
+    MatrixMessage message(String body,{bool mine=false,bool locked=false})=>MatrixMessage(
+      eventId:'synthetic',senderId:'fixture',senderName:'Example',body:body,
+      sentByMe:mine,isUndecryptable:locked,delivery:MatrixMessageDelivery.synced,
+      kind:MatrixMessageKind.text,timestamp:DateTime.now());
+    Future<void> show(String scope,Future<MatrixMessage?> Function(String) load)async{
+      await tester.pumpWidget(MaterialApp(home:Scaffold(body:LocalRoomRow(
+        key:ValueKey(scope),id:'local',label:'Shopping',reads:reads,load:load,open:(){opened=true;}))));
+      await tester.pump();
+    }
+    final old=Completer<MatrixMessage?>();
+    await show('previous',(_)=>old.future);
+    await show('next',(_)async=>message('Buy\n bread',mine:true));
+    old.complete(message('old account'));
+    await tester.pumpAndSettle();
+    expect(find.text('old account'),findsNothing);
+    expect(find.text('You: Buy bread'),findsOneWidget);
+    await tester.tap(find.text('Shopping'));
+    expect(opened,isTrue);
+    await show('locked',(_)async=>message('hidden',locked:true));
+    await tester.pumpAndSettle();
+    expect(find.text('Message unavailable'),findsOneWidget);
+    expect(find.text('hidden'),findsNothing);
+    await show('denied',(_)async=>throw StateError('denied'));
+    await tester.pumpAndSettle();
+    expect(find.text('Message unavailable'),findsNothing);
+    expect(find.text('You: Buy bread'),findsNothing);
+    await show('new',(_)async=>message('Tea'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tea'),findsOneWidget);
+  });
+}

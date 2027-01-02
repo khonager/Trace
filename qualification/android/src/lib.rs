@@ -422,7 +422,12 @@ async fn handle(slot:&mut Option<Session>,req:Value)->Result<Value>{
  let (saved,limited)=read_room(c,&r,cipher).await?;
  let (merged,limited)=merge(saved,changes,limited);
  if r.state()!=matrix_sdk::RoomState::Joined||!r.encryption_state().is_encrypted()||room_denied(c,&r).await?{stage("room-access");return Err("membership".into())}
- return Ok(json!([visible(&merged),limited]))
+ let mut displayed=visible(&merged);
+ // Preview uses the same membership, denial, account, edit and redaction checks.
+ if req["preview"]==true{
+   return Ok(json!([displayed.pop().into_iter().collect::<Vec<_>>(),limited]))
+ }
+ return Ok(json!([displayed,limited]))
  }
  if *offline{owner_check(c).await?;*offline=false;}
  
